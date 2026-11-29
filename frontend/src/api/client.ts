@@ -1,5 +1,5 @@
 import type {
-  ApiToken, Attachment, BatchResult, BlocksPage, Conflict, Diff, FilterCondition, Forward, ItemsPage, Me, OAuthRequest, OAuthRequestInfo, Op, Paper, PaperListItem, PaperListQuery, PaperRef,
+  ApiToken, Attachment, BatchResult, BlocksPage, Comment, Conflict, Diff, FilterCondition, Forward, ItemsPage, Me, OAuthRequest, OAuthRequestInfo, Op, Paper, PaperListItem, PaperListQuery, PaperRef,
   PaperStatusInfo, PaperView, SearchHit, Sidebar, TrashItem, UserSummary, VersionSummary, VersionView, Visibility, Workspace, WorkspaceGroup,
 } from './types'
 
@@ -100,6 +100,7 @@ export const api = {
   },
   children: (ws: string, paper: string) => request<{ papers: PaperRef[] }>('GET', `${paperPath(ws, paper)}/children`).then((r) => r.papers),
   ops: (ws: string, paper: string, ops: Op[], force = false) => request<BatchResult>('POST', `${paperPath(ws, paper)}/ops`, { ops, force }),
+  comments: (ws: string, paper: string) => request<{ comments: Comment[] }>('GET', `${paperPath(ws, paper)}/comments`).then((r) => r.comments ?? []),
   status: (ws: string, paper: string) => request<PaperStatusInfo>('GET', `${paperPath(ws, paper)}/status`),
   versions: (ws: string, paper: string, before = 0) =>
     request<{ versions: VersionSummary[] }>('GET', `${paperPath(ws, paper)}/versions?limit=50${before ? `&before=${before}` : ''}`).then((r) => r.versions),
