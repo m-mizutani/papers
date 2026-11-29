@@ -8,6 +8,7 @@ import (
 
 	"github.com/m-mizutani/gt"
 
+	"github.com/m-mizutani/papers/pkg/domain/interfaces"
 	"github.com/m-mizutani/papers/pkg/domain/model"
 	"github.com/m-mizutani/papers/pkg/usecase"
 )
@@ -311,20 +312,55 @@ func TestRelationProperty(t *testing.T) {
 	)
 	gt.A(t, res.Values).Length(1)
 
-	// T47: writing another value drops the trashed paper from the stored list
+	// T47: the stored value keeps the papers the writer may not see, the
+	// trashed one and the missing one; whether they show is decided by each
+	// reader's access
+	storedIn := func(item model.PaperID) []string {
+		t.Helper()
+		got := gt.R1(e.repo.GetPropertyValues(ctx, wsA, []model.PropertyValueRef{{PaperID: item, PropertyID: related}})).NoError(t)
+		if len(got) == 0 {
+			return nil
+		}
+		l, _ := got[0].Strings()
+		return l
+	}
+	sorted := func(ids ...model.PaperID) []string {
+		out := make([]string, len(ids))
+		for i, id := range ids {
+			out[i] = string(id)
+		}
+		slices.Sort(out)
+		return out
+	}
 	setValue(t, e, alex, ex, ex.invite, ex.due, "2027-01-01")
-	stored := gt.R1(e.repo.GetPropertyValues(ctx, wsA, []model.PropertyValueRef{{PaperID: ex.invite, PropertyID: related}})).NoError(t)
-	gt.A(t, stored).Length(1)
-	l, _ := stored[0].Strings()
-	gt.False(t, slices.Contains(l, string(old.ID)))
-	gt.Equal(t, len(l), 2)
+	gt.Equal(t, storedIn(ex.invite), sorted(notes.ID, draft.ID, old.ID))
+	// Priya is shown only the notes; clearing the value keeps the rest
+	setValue(t, e, priya, ex, ex.invite, related, nil)
+	gt.Equal(t, storedIn(ex.invite), sorted(draft.ID, old.ID))
+	setValue(t, e, priya, ex, ex.invite, related, []any{string(notes.ID)})
+	gt.Equal(t, storedIn(ex.invite), sorted(notes.ID, draft.ID, old.ID))
+	// Alex removes the draft they see; the trashed paper stays
+	setValue(t, e, alex, ex, ex.invite, related, []any{string(notes.ID)})
+	gt.Equal(t, storedIn(ex.invite), sorted(notes.ID, old.ID))
+	// a missing paper stays too
+	gone := model.NewPaperID()
+	pv := gt.R1(e.repo.GetPropertyValues(ctx, wsA, []model.PropertyValueRef{{PaperID: ex.invite, PropertyID: related}})).NoError(t)[0]
+	pv.Value = sorted(notes.ID, old.ID, gone)
+	gt.NoError(t, e.repo.RunTx(ctx, wsA, func(tx interfaces.Tx) error { return tx.PutPropertyValue(pv) })).Required()
+	setValue(t, e, alex, ex, ex.invite, related, nil)
+	gt.Equal(t, storedIn(ex.invite), sorted(old.ID, gone))
+	// a paper restored from the trash shows again
+	gt.R1(e.uc.RestoreFromTrash(ctx, alex, wsA, old.ID)).NoError(t)
+	gt.Equal(t, valueIn(listItems(t, e, alex, ex, usecase.ItemsInput{}).Items[0], related), any([]string{string(old.ID)}))
+	setValue(t, e, alex, ex, ex.invite, related, []any{string(notes.ID), string(draft.ID)})
+	gt.R1(e.uc.Trash(ctx, alex, wsA, old.ID)).NoError(t)
 
 	// only the last value written in a batch is checked
 	e.apply(t, alex, wsA, ex.db.ID,
 		usecase.Op{Kind: usecase.OpSetValues, Item: string(ex.notify), Set: map[string]any{string(related): []any{string(old.ID)}}},
 		usecase.Op{Kind: usecase.OpSetValues, Item: string(ex.notify), Set: map[string]any{string(related): []any{string(notes.ID)}}},
 	)
-	stored = gt.R1(e.repo.GetPropertyValues(ctx, wsA, []model.PropertyValueRef{{PaperID: ex.notify, PropertyID: related}})).NoError(t)
+	stored := gt.R1(e.repo.GetPropertyValues(ctx, wsA, []model.PropertyValueRef{{PaperID: ex.notify, PropertyID: related}})).NoError(t)
 	gt.A(t, stored).Length(1)
 	gt.Equal(t, stored[0].Value, any([]string{string(notes.ID)}))
 
