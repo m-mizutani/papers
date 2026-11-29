@@ -349,13 +349,34 @@ func TestSeedSamplesBuildsTheSampleDatabase(t *testing.T) {
 	for _, p := range db.Properties {
 		types = append(types, p.Type)
 	}
-	gt.Equal(t, types, []model.PropertyType{model.PropertySelect, model.PropertyDate, model.PropertyMultiSelect, model.PropertyText, model.PropertyPerson})
+	gt.Equal(t, types, []model.PropertyType{
+		model.PropertySelect, model.PropertyDate, model.PropertyMultiSelect, model.PropertyText, model.PropertyPerson,
+		model.PropertyNumber, model.PropertyCheckbox, model.PropertyURL, model.PropertyRelation, model.PropertyCreatedBy, model.PropertyUpdatedAt,
+	})
 	gt.A(t, db.Items).Length(5)
 
 	page := gt.R1(e.uc.ListItems(ctx, alice, wsA, db.ID, usecase.ItemsInput{})).NoError(t)
 	gt.A(t, page.Items).Length(5)
 	gt.Equal(t, page.Items[0].Item.Title, "Rank search results by recent edits")
-	gt.A(t, page.Items[0].Values).Length(5) // every property type has a value
+	gt.A(t, page.Items[0].Values).Length(8)
+	// T38: every type people write has a value in some item, and the dates
+	// show a period and a time
+	shown := map[model.PropertyID]bool{}
+	var dates []any
+	for _, row := range page.Items {
+		for _, v := range row.Values {
+			shown[v.PropertyID] = true
+			if model.FindProperty(db.Properties, v.PropertyID).Type == model.PropertyDate {
+				dates = append(dates, v.Value)
+			}
+		}
+	}
+	for _, p := range db.Properties {
+		gt.True(t, p.Type.IsAuto() || shown[p.ID]).Describef("no value of %s", p.Name)
+	}
+	gt.True(t, slices.Contains(dates, any("2026-12-10/2026-12-15")))
+	gt.True(t, slices.Contains(dates, any("2026-11-10T01:00Z")))
+	gt.Equal(t, len(page.Papers), 3)
 	for _, row := range page.Items {
 		gt.Equal(t, row.Item.DatabaseID, db.ID)
 		gt.Equal(t, row.Item.CreatedBy.Kind, model.ActorSystem)

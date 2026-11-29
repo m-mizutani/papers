@@ -392,6 +392,12 @@ export function handle(method: string, url: URL, body: unknown): { status: numbe
   const b = (body ?? {}) as Record<string, unknown>
   let m: RegExpMatchArray | null
   try {
+    if (p === '/api/v1/me' && method === 'PUT') {
+      const zone = String(b.time_zone ?? '')
+      if (!zone) throw new HttpError(400, 'invalid_argument', 'unknown time zone')
+      ME.time_zone = zone
+      return { status: 200, json: ME }
+    }
     if (p === '/api/auth/me') return { status: 200, json: { user: ME, no_authn: true, anonymous: false, demo: true } }
     if (p === '/api/auth/logout') return { status: 200, json: { ok: true } }
     if (p === '/api/v1/tokens' && method === 'GET') return { status: 200, json: { tokens: [{ id: 't-claude', name: 'Claude', kind: 'agent', agent_name: 'Claude', scope: 'write', created_at: now(), last_used_at: now() }] } }

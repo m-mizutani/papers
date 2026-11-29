@@ -17,25 +17,32 @@ People see which databases the HTML is connected to, and whether it reads or wri
 `papers` is a frozen global defined before any of your scripts run (do not declare your own `papers`). Every method returns a Promise. Results are the papers REST answers as they are.
 
 ```ts
-type Value = string | string[] | { user_id: string; name: string }[]
+type Value = string | number | boolean | string[] | { user_id: string; name: string }[]
 type Database = { id: string; write: boolean; available: boolean; paper: Paper | null }
 // Paper: { id, title, icon, kind, properties?: Property[], database_id?, created_at, updated_at, ... }
-// Property: { id, name, type: "text"|"date"|"select"|"multi_select"|"person", elements?: { id, value, color }[] }
+// Property: { id, name, type, elements?: { id, value, color }[] }
+//   type: "text"|"number"|"checkbox"|"url"|"date"|"select"|"multi_select"|"person"|"relation"
+//         |"created_at"|"created_by"|"updated_at"|"updated_by"
 
 papers.db.databases(): Promise<Database[]>          // in the order you listed; available=false: not found or not visible
 papers.db.items(databaseId: string, query?: {
   filter?: Filter[]; sort?: string; after?: string; limit?: number   // limit 1-100
-}): Promise<{ items: { item: Paper; values: PropertyValue[] }[]; next_cursor: string }>
+}): Promise<{ items: { item: Paper; values: PropertyValue[] }[]; next_cursor: string; papers: Record<string, PaperRef> }>
 papers.db.setValues(databaseId: string, itemId: string, set: Record<string, Value | null>): Promise<BatchResult>
 papers.db.addItem(databaseId: string, item?: { title?: string; icon?: string; after?: string; values?: Record<string, Value> }): Promise<BatchResult>
-papers.db.item(itemId: string): Promise<{ paper: Paper; values: PropertyValue[]; blocks: Block[] }>
+papers.db.item(itemId: string): Promise<{ paper: Paper; values: PropertyValue[]; blocks: Block[]; papers: Record<string, PaperRef> }>
 papers.db.writeItem(itemId: string, ops: Op[], options?: { force?: boolean }): Promise<BatchResult>
 papers.db.subscribe(databaseId: string, onEvent: (event: Event) => void): () => void   // returns unsubscribe
 // PropertyValue: { paper_id, property_id, value: Value, updated_by, updated_at }
+// PaperRef: { id, title, icon, kind, ... }   the papers relation values point to
 // Block: { id, type, content, props, rev }   BatchResult: { paper, blocks, deleted, refs, items, values }
 ```
 
-- `filter` and `sort` are those of papers_read on a database: `[{"property":"<id>","op":"is","elements":["<element id>"]}]` and `"<property id>|title:asc|desc"` or `"created|updated:desc"` (created and updated sort newest first only). Values hold element ids for select and multi_select, never the text.
+- Values by type: text and url are strings (url is an http:// or https:// URL); number is a number; checkbox is `true` (set `false` or `null` to clear it); select holds an element id and multi_select a list of element ids, never the text; person is a list of `{user_id, name}`; relation is a list of paper ids of the workspace (at most 50).
+- date is `"YYYY-MM-DD"`, a time `"YYYY-MM-DDTHH:MMZ"` (read in UTC; write it with `Z` or an offset such as `+09:00`), or a period `"start/end"` of two of the same form.
+- `values` hold only the values people and AI write. created_at, created_by, updated_at and updated_by have no values: read them from the item's `created_at`, `created_by`, `updated_at` and `updated_by`. They cannot be set.
+- A relation value lists only the papers the viewer may see, and `papers` describes them by id.
+- `filter` and `sort` are those of papers_read on a database: `[{"property":"<id>","op":"is","elements":["<element id>"]}]` and `"<property id>|title|created|updated"` followed by `:asc` or `:desc`. Number conditions are `equals`, `at_least` and `at_most` with `number`; relation `contains` takes `papers`; date conditions on values with a time and on created_at and updated_at take `tz` (an IANA time zone, default UTC).
 - `addItem` puts the item at the end unless `after` names an item. `values` are set in the same batch.
 - `item` returns the item's title, values and all of its blocks with their `rev`.
 - `writeItem` takes these ops on the item's body and title: insert (not type paper, html, svg or mermaid, and no `props.databases`), update, delete, move, insert_markdown, set_title, set_icon, insert_row, delete_row, move_row, insert_col, delete_col, move_col. update does not change html, svg or mermaid blocks. update and delete carry `base_rev`; when someone changed the block since, the call fails with `conflict` and `error.conflicts` lists each block's current state: re-read, redo the edit and send again; pass `{ force: true }` only when the person wants their text to win. No version is saved.

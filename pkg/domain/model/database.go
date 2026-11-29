@@ -3,6 +3,7 @@ package model
 import (
 	"encoding/base64"
 	"encoding/json"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -32,14 +33,54 @@ const (
 	PropertyMultiSelect PropertyType = "multi_select"
 	// PropertyPerson holds people: a list of PersonRef.
 	PropertyPerson PropertyType = "person"
+	// PropertyNumber holds a finite number (float64).
+	PropertyNumber PropertyType = "number"
+	// PropertyCheckbox holds true; off is no value.
+	PropertyCheckbox PropertyType = "checkbox"
+	// PropertyURL holds an http or https URL.
+	PropertyURL PropertyType = "url"
+	// PropertyRelation holds paper IDs of the same workspace.
+	PropertyRelation PropertyType = "relation"
+
+	// The automatic types have no stored values: they show the item's
+	// record (CreatedAt, CreatedBy, UpdatedAt, UpdatedBy).
+	PropertyCreatedAt PropertyType = "created_at"
+	PropertyCreatedBy PropertyType = "created_by"
+	PropertyUpdatedAt PropertyType = "updated_at"
+	PropertyUpdatedBy PropertyType = "updated_by"
 )
 
+// PropertyTypes are every property type, in the order the API lists them.
+var PropertyTypes = []PropertyType{
+	PropertyText, PropertyDate, PropertySelect, PropertyMultiSelect, PropertyPerson,
+	PropertyNumber, PropertyCheckbox, PropertyURL, PropertyRelation,
+	PropertyCreatedAt, PropertyCreatedBy, PropertyUpdatedAt, PropertyUpdatedBy,
+}
+
 func (t PropertyType) Validate() error {
-	switch t {
-	case PropertyText, PropertyDate, PropertySelect, PropertyMultiSelect, PropertyPerson:
+	if slices.Contains(PropertyTypes, t) {
 		return nil
 	}
-	return goerr.Wrap(ErrInvalidArgument, "property type must be text, date, select, multi_select or person", goerr.V("type", t))
+	return goerr.Wrap(ErrInvalidArgument, "property type must be text, date, select, multi_select, person, number, checkbox, url, relation, created_at, created_by, updated_at or updated_by", goerr.V("type", t))
+}
+
+// IsAuto reports whether papers fills the property's values from the
+// item's record; nobody writes them.
+func (t PropertyType) IsAuto() bool {
+	switch t {
+	case PropertyCreatedAt, PropertyCreatedBy, PropertyUpdatedAt, PropertyUpdatedBy:
+		return true
+	}
+	return false
+}
+
+// Sortable reports whether items can be sorted by a property of the type.
+func (t PropertyType) Sortable() bool {
+	switch t {
+	case PropertyText, PropertyDate, PropertySelect, PropertyNumber, PropertyURL, PropertyCreatedAt, PropertyUpdatedAt:
+		return true
+	}
+	return false
 }
 
 // HasElements reports whether properties of the type choose from elements.
@@ -70,6 +111,7 @@ const (
 	MaxTextValueLength     = 2000
 	MaxMultiSelectValues   = 100
 	MaxPersonValues        = 100
+	MaxRelationValues      = 50
 	DefaultElementColor    = "gray"
 )
 
@@ -99,6 +141,7 @@ func ValidateProperties(props []Property) error {
 	propIDs := map[PropertyID]bool{}
 	names := map[string]bool{}
 	elementIDs := map[ElementID]bool{}
+	autos := map[PropertyType]bool{}
 	for _, p := range props {
 		if !ValidID(string(p.ID)) || propIDs[p.ID] {
 			return goerr.Wrap(ErrInvalidArgument, "invalid or duplicate property id", goerr.V("property_id", p.ID))
@@ -113,6 +156,12 @@ func ValidateProperties(props []Property) error {
 		names[p.Name] = true
 		if err := p.Type.Validate(); err != nil {
 			return err
+		}
+		if p.Type.IsAuto() {
+			if autos[p.Type] {
+				return goerr.Wrap(ErrInvalidArgument, "a database has at most one property of each automatic type", goerr.V("type", p.Type))
+			}
+			autos[p.Type] = true
 		}
 		if !p.Type.HasElements() && len(p.Elements) > 0 {
 			return goerr.Wrap(ErrInvalidArgument, "only select and multi_select properties have elements", goerr.V("property_id", p.ID))
@@ -185,8 +234,10 @@ type PropertyValue struct {
 	DatabaseID  PaperID     `json:"database_id"`
 	PaperID     PaperID     `json:"paper_id"`
 	PropertyID  PropertyID  `json:"property_id"`
-	// Value is a string (text, date, select: an element ID) or a list of
-	// element IDs (multi_select). Decoding may yield []any; use Strings.
+	// Value is a string (text, date, url, select: an element ID), a list of
+	// IDs (multi_select: elements, relation: papers), a list of people
+	// (person), a float64 (number) or true (checkbox). Decoding may yield
+	// []any; use Strings.
 	Value     any       `json:"value"`
 	UpdatedBy Actor     `json:"updated_by"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -326,8 +377,16 @@ func (v *PropertyValue) Validate() error {
 		if err := validatePeople(l); err != nil {
 			return goerr.Wrap(err, "invalid property value", goerr.V("property_id", v.PropertyID))
 		}
+	} else if f, ok := v.Value.(float64); ok {
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return goerr.Wrap(ErrInvalidArgument, "a number value must be finite", goerr.V("property_id", v.PropertyID))
+		}
+	} else if b, ok := v.Value.(bool); ok {
+		if !b {
+			return goerr.Wrap(ErrInvalidArgument, "a checkbox value is stored only when on", goerr.V("property_id", v.PropertyID))
+		}
 	} else {
-		return goerr.Wrap(ErrInvalidArgument, "property value must be a string, a list of strings or a list of people", goerr.V("property_id", v.PropertyID))
+		return goerr.Wrap(ErrInvalidArgument, "property value must be a string, a number, true, a list of strings or a list of people", goerr.V("property_id", v.PropertyID))
 	}
 	if err := v.UpdatedBy.Validate(); err != nil {
 		return goerr.Wrap(err, "invalid property value updater")
@@ -363,6 +422,9 @@ func ValidDate(s string) bool {
 // form: a string, or the sorted, de-duplicated element IDs. An empty value
 // ("", an empty list, nil) returns nil: the value is cleared.
 func NormalizeValue(prop *Property, raw any) (any, error) {
+	if prop.Type.IsAuto() {
+		return nil, goerr.Wrap(ErrInvalidArgument, "papers fills in the values of property "+string(prop.ID)+"; they cannot be written", goerr.V("property_id", prop.ID), goerr.V("type", prop.Type))
+	}
 	if raw == nil {
 		return nil, nil
 	}
@@ -386,6 +448,60 @@ func NormalizeValue(prop *Property, raw any) (any, error) {
 			return nil, bad(err.Error())
 		}
 		return PeopleValue(l), nil
+	}
+	switch prop.Type {
+	case PropertyNumber:
+		switch x := raw.(type) {
+		case float64:
+			if math.IsNaN(x) || math.IsInf(x, 0) {
+				return nil, bad("a number value must be finite")
+			}
+			return x, nil
+		case int:
+			return float64(x), nil
+		case int64:
+			return float64(x), nil
+		case string:
+			if x == "" {
+				return nil, nil
+			}
+		}
+		return nil, bad("a number value is a JSON number")
+	case PropertyCheckbox:
+		switch x := raw.(type) {
+		case bool:
+			if !x {
+				return nil, nil
+			}
+			return true, nil
+		case string:
+			if x == "" {
+				return nil, nil
+			}
+		}
+		return nil, bad("a checkbox value is true or false")
+	case PropertyRelation:
+		l, ok := asStrings(raw)
+		if !ok {
+			if s, isStr := raw.(string); isStr && s == "" {
+				return nil, nil
+			}
+			return nil, bad("a relation value is a list of paper ids")
+		}
+		if len(l) == 0 {
+			return nil, nil
+		}
+		slices.Sort(l)
+		l = slices.Compact(l)
+		if len(l) > MaxRelationValues {
+			return nil, bad("a relation value holds at most 50 papers")
+		}
+		for _, id := range l {
+			if !ValidID(id) {
+				return nil, bad("invalid paper id " + id + " in a relation value")
+			}
+		}
+		return l, nil
 	}
 	if prop.Type == PropertyMultiSelect {
 		l, ok := asStrings(raw)
@@ -423,8 +539,14 @@ func NormalizeValue(prop *Property, raw any) (any, error) {
 			return nil, bad("a text value is one line of at most 2000 bytes")
 		}
 	case PropertyDate:
-		if !ValidDate(s) {
-			return nil, bad("a date value is an existing date written YYYY-MM-DD")
+		d, ok := NormalizeDateValue(s)
+		if !ok {
+			return nil, bad("a date value is YYYY-MM-DD, YYYY-MM-DDTHH:MM with Z or an offset, or two of the same form joined by / (start/end, end not before start)")
+		}
+		return d, nil
+	case PropertyURL:
+		if !ValidURL(s) {
+			return nil, bad("a url value is one line of at most 2000 bytes starting with http:// or https:// and naming a host")
 		}
 	case PropertySelect:
 		if !prop.HasElement(ElementID(s)) {
@@ -467,10 +589,41 @@ func CurrentValue(props []Property, v *PropertyValue) any {
 		return s
 	case PropertyDate:
 		s, ok := v.Str()
-		if !ok || !ValidDate(s) {
+		if !ok {
+			return nil
+		}
+		if _, ok := ParseDateValue(s); !ok {
 			return nil
 		}
 		return s
+	case PropertyNumber:
+		f, ok := v.Value.(float64)
+		if !ok {
+			if n, isInt := v.Value.(int64); isInt {
+				return float64(n)
+			}
+			return nil
+		}
+		return f
+	case PropertyCheckbox:
+		if b, ok := v.Value.(bool); ok && b {
+			return true
+		}
+		return nil
+	case PropertyRelation:
+		l, ok := v.Strings()
+		if !ok || len(l) == 0 {
+			return nil
+		}
+		return l
+	case PropertyURL:
+		s, ok := v.Str()
+		if !ok || !ValidURL(s) {
+			return nil
+		}
+		return s
+	case PropertyCreatedAt, PropertyCreatedBy, PropertyUpdatedAt, PropertyUpdatedBy:
+		return nil
 	case PropertyPerson:
 		l, ok := v.People()
 		if !ok || len(l) == 0 {
@@ -510,14 +663,19 @@ type PropertyValueQuery struct {
 // ValueCursor is a position in a read of property values: the value and
 // the item of the last one read.
 type ValueCursor struct {
-	Value string  `json:"v"`
+	// Value is a string, or a float64 for a number property.
+	Value any     `json:"v"`
 	Item  PaperID `json:"i"`
 }
 
 // EncodeValueCursor makes the cursor that continues after v.
 func EncodeValueCursor(v *PropertyValue) string {
-	s, _ := v.Str()
-	raw, _ := json.Marshal(ValueCursor{Value: s, Item: v.PaperID})
+	var at any = ""
+	switch x := v.Value.(type) {
+	case string, float64:
+		at = x
+	}
+	raw, _ := json.Marshal(ValueCursor{Value: at, Item: v.PaperID})
 	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
@@ -526,6 +684,11 @@ func ParseValueCursor(cursor string) (ValueCursor, error) {
 	var c ValueCursor
 	raw, err := base64.RawURLEncoding.DecodeString(cursor)
 	if err != nil || json.Unmarshal(raw, &c) != nil || !ValidID(string(c.Item)) {
+		return ValueCursor{}, goerr.Wrap(ErrInvalidArgument, "invalid cursor", goerr.V("cursor", cursor))
+	}
+	switch c.Value.(type) {
+	case string, float64:
+	default:
 		return ValueCursor{}, goerr.Wrap(ErrInvalidArgument, "invalid cursor", goerr.V("cursor", cursor))
 	}
 	return c, nil
@@ -556,9 +719,8 @@ const (
 	ItemSortUpdated ItemSort = "updated"
 )
 
-// ItemQuery reads a database's items (papers whose ParentID is the
+// ItemQuery reads a database's items (papers whose DatabaseID is the
 // database) in order of Sort, then by ID, both descending when Desc.
-// Created and updated are read newest first only.
 type ItemQuery struct {
 	Sort   ItemSort
 	Desc   bool
@@ -575,11 +737,7 @@ type ItemCursor struct {
 
 func (q ItemQuery) Validate() error {
 	switch q.Sort {
-	case ItemSortTitle:
-	case ItemSortCreated, ItemSortUpdated:
-		if !q.Desc {
-			return goerr.Wrap(ErrInvalidArgument, "created and updated are read newest first only")
-		}
+	case ItemSortTitle, ItemSortCreated, ItemSortUpdated:
 	default:
 		return goerr.Wrap(ErrInvalidArgument, "unknown item sort", goerr.V("sort", q.Sort))
 	}

@@ -157,6 +157,9 @@ type PaperView struct {
 	// definitions, and Database the database the item belongs to.
 	Values   []*model.PropertyValue `json:"values,omitempty"`
 	Database *DatabaseRef           `json:"database,omitempty"`
+	// Papers are the papers an item's relation values point to, by ID:
+	// only those the caller may see and that are not in the trash.
+	Papers map[model.PaperID]*PaperRef `json:"papers,omitempty"`
 }
 
 // DatabaseRef is what an item's view tells about its database.
@@ -204,33 +207,43 @@ func (u *UseCases) GetPaper(ctx context.Context, p *model.Principal, ws model.Wo
 	}
 	view := &PaperView{Workspace: w, Paper: paper, Path: path, IsHome: paper.ID == home}
 	if paper.IsItem() {
-		db, values, err := u.itemValues(ctx, paper)
+		db, values, papers, err := u.itemValues(ctx, p, paper)
 		if err != nil {
 			return nil, err
 		}
 		view.Database = &DatabaseRef{ID: db.ID, Title: db.Title, Properties: db.Properties}
-		view.Values = values
+		view.Values, view.Papers = values, papers
 	}
 	return view, nil
 }
 
-// itemValues reads an item's database and its values as they show under
-// the database's current definitions, in property order.
-func (u *UseCases) itemValues(ctx context.Context, item *model.Paper) (*model.Paper, []*model.PropertyValue, error) {
+// itemValues reads an item's database, its stored values as they show
+// under the database's current definitions, in property order, and the
+// papers its relation values point to that p may see.
+func (u *UseCases) itemValues(ctx context.Context, p *model.Principal, item *model.Paper) (*model.Paper, []*model.PropertyValue, map[model.PaperID]*PaperRef, error) {
 	db, err := u.repo.GetPaper(ctx, item.WorkspaceID, item.DatabaseID)
 	if err != nil {
-		return nil, nil, goerr.Wrap(err, "failed to read the item's database", goerr.V("database_id", item.DatabaseID))
+		return nil, nil, nil, goerr.Wrap(err, "failed to read the item's database", goerr.V("database_id", item.DatabaseID))
 	}
-	r := &itemsReader{u: u, ctx: ctx, db: db}
+	r := &itemsReader{u: u, ctx: ctx, p: p, db: db}
 	vals, err := r.values([]model.PaperID{item.ID})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
+	}
+	targets, err := r.related(vals)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	out := vals[item.ID]
 	if out == nil {
 		out = []*model.PropertyValue{}
 	}
-	return db, out, nil
+	r.addRefs(out, targets)
+	papers := r.papers
+	if papers == nil {
+		papers = map[model.PaperID]*PaperRef{}
+	}
+	return db, out, papers, nil
 }
 
 // BlocksPage is one range of a paper's blocks.
@@ -788,19 +801,29 @@ func (u *UseCases) Export(ctx context.Context, p *model.Principal, ws model.Work
 		titles[pid] = r.Title
 	}
 	if paper.IsItem() {
-		db, values, err := u.itemValues(ctx, paper)
+		db, values, papers, err := u.itemValues(ctx, p, paper)
 		if err != nil {
 			return "", err
 		}
-		return markdown.RenderItem(paper.Title, db.Properties, valueMap(values), page.Blocks, titles), nil
+		for pid, r := range papers {
+			titles[pid] = r.Title
+		}
+		return markdown.RenderItem(paper.Title, db.Properties, ValueMap(db.Properties, paper, values), page.Blocks, titles), nil
 	}
 	return markdown.Render(paper.Title, page.Blocks, titles), nil
 }
 
-func valueMap(values []*model.PropertyValue) map[model.PropertyID]any {
+// ValueMap is an item's values by property: its stored values and what
+// its automatic properties show (a time.Time or a model.Actor).
+func ValueMap(props []model.Property, item *model.Paper, values []*model.PropertyValue) map[model.PropertyID]any {
 	out := make(map[model.PropertyID]any, len(values))
 	for _, v := range values {
 		out[v.PropertyID] = v.Value
+	}
+	for _, prop := range props {
+		if prop.Type.IsAuto() {
+			out[prop.ID] = model.AutoValue(prop.Type, item)
+		}
 	}
 	return out
 }
@@ -809,6 +832,7 @@ func valueMap(values []*model.PropertyValue) map[model.PropertyID]any {
 // read a page at a time.
 func (u *UseCases) exportDatabase(ctx context.Context, p *model.Principal, db *model.Paper) (string, error) {
 	var rows []markdown.DatabaseRow
+	titles := map[model.PaperID]string{}
 	after := ""
 	for {
 		page, err := u.ListItems(ctx, p, db.WorkspaceID, db.ID, ItemsInput{After: after, Limit: MaxItemsLimit})
@@ -816,12 +840,15 @@ func (u *UseCases) exportDatabase(ctx context.Context, p *model.Principal, db *m
 			return "", err
 		}
 		for _, r := range page.Items {
-			rows = append(rows, markdown.DatabaseRow{Title: r.Item.Title, Values: valueMap(r.Values)})
+			rows = append(rows, markdown.DatabaseRow{Title: r.Item.Title, Values: ValueMap(db.Properties, r.Item, r.Values)})
+		}
+		for pid, r := range page.Papers {
+			titles[pid] = r.Title
 		}
 		if page.NextCursor == "" {
 			break
 		}
 		after = page.NextCursor
 	}
-	return markdown.RenderDatabase(db.Title, "Name", db.Properties, rows), nil
+	return markdown.RenderDatabase(db.Title, "Name", db.Properties, rows, titles), nil
 }

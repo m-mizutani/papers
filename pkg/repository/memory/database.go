@@ -42,16 +42,29 @@ func (r *Repository) QueryPropertyValues(_ context.Context, ws model.WorkspaceID
 			continue
 		}
 		s, isStr := v.Str()
-		if !isStr || (q.Equals != nil && s != *q.Equals) {
+		_, isNum := v.Value.(float64)
+		if !isStr && !isNum || (q.Equals != nil && s != *q.Equals) {
 			continue
 		}
 		all = append(all, v.Clone())
 	}
 	r.mu.RUnlock()
 	compare := func(a, b *model.PropertyValue) int {
-		as, _ := a.Str()
-		bs, _ := b.Str()
-		c := cmp.Or(cmp.Compare(as, bs), cmp.Compare(a.PaperID, b.PaperID))
+		var c int
+		an, aNum := a.Value.(float64)
+		bn, bNum := b.Value.(float64)
+		switch {
+		case aNum && bNum:
+			c = cmp.Compare(an, bn)
+		case aNum != bNum:
+			// Firestore orders numbers before strings.
+			c = map[bool]int{true: -1, false: 1}[aNum]
+		default:
+			as, _ := a.Str()
+			bs, _ := b.Str()
+			c = cmp.Compare(as, bs)
+		}
+		c = cmp.Or(c, cmp.Compare(a.PaperID, b.PaperID))
 		if q.Desc {
 			return -c
 		}

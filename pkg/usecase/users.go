@@ -108,3 +108,24 @@ func (u *UseCases) usersByID(ctx context.Context, in FindUsersInput) ([]*UserSum
 	}
 	return out, nil
 }
+
+// SetTimeZone sets the principal's time zone (an IANA name), in which the
+// UI enters and shows times and AI writes times for them. It returns the
+// updated user.
+func (u *UseCases) SetTimeZone(ctx context.Context, p *model.Principal, zone string) (*model.User, error) {
+	if !p.CanWrite() {
+		return nil, goerr.Wrap(model.ErrPermissionDenied, "a read-only token cannot change the user")
+	}
+	if _, err := model.LoadTimeZone(zone); err != nil {
+		return nil, err
+	}
+	user, err := u.repo.GetUser(ctx, p.User.ID)
+	if err != nil {
+		return nil, goerr.Wrap(err, "failed to read the user", goerr.V("user_id", p.User.ID))
+	}
+	user.TimeZone, user.UpdatedAt = zone, u.now()
+	if err := u.repo.PutUser(ctx, user); err != nil {
+		return nil, goerr.Wrap(err, "failed to save the user", goerr.V("user_id", p.User.ID))
+	}
+	return user, nil
+}

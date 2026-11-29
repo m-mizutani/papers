@@ -103,3 +103,18 @@ func TestListPapersByCreator(t *testing.T) {
 	_, err := e.uc.ListPapers(ctx, alice, wsA, usecase.ListPapersInput{Creator: "bob"})
 	isInvalid(t, err)
 }
+
+func TestSetTimeZone(t *testing.T) {
+	// T52
+	e := newEnv(t)
+	ctx := context.Background()
+	alice := e.user(t, "alice")
+	u := gt.R1(e.uc.SetTimeZone(ctx, alice, "Asia/Tokyo")).NoError(t)
+	gt.Equal(t, u.TimeZone, "Asia/Tokyo")
+	gt.Equal(t, gt.R1(e.repo.GetUser(ctx, alice.User.ID)).NoError(t).TimeZone, "Asia/Tokyo")
+	_, err := e.uc.SetTimeZone(ctx, alice, "Mars/Base")
+	isInvalid(t, err)
+	ro := &model.Principal{User: alice.User, Token: &model.APIToken{ID: model.NewTokenID(), Kind: model.TokenPersonal, Scope: model.ScopeRead}}
+	_, err = e.uc.SetTimeZone(ctx, ro, "UTC")
+	gt.True(t, errors.Is(err, model.ErrPermissionDenied))
+}

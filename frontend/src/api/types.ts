@@ -18,6 +18,8 @@ export interface User {
   avatar_url?: string
   /** Set for users created by the server's anonymous mode. */
   anonymous?: boolean
+  /** IANA time zone the UI enters and shows times in; absent until set. */
+  time_zone?: string
 }
 
 export interface Workspace {
@@ -72,7 +74,23 @@ export interface Paper {
   items?: string[]
 }
 
-export type PropertyType = 'text' | 'date' | 'select' | 'multi_select' | 'person'
+export type PropertyType =
+  | 'text'
+  | 'number'
+  | 'checkbox'
+  | 'url'
+  | 'date'
+  | 'select'
+  | 'multi_select'
+  | 'person'
+  | 'relation'
+  | 'created_at'
+  | 'created_by'
+  | 'updated_at'
+  | 'updated_by'
+
+/** Types whose values papers fills in from the item (no value documents). */
+export type AutoPropertyType = 'created_at' | 'created_by' | 'updated_at' | 'updated_by'
 
 /** One person of a person value: the user and the name written with it. */
 export interface PersonRef {
@@ -101,8 +119,12 @@ export interface Property {
   elements?: Element[]
 }
 
-/** What one item holds for one property: a string (text, date, select element id), element ids, or people. */
-export type Value = string | string[] | PersonRef[]
+/**
+ * What one item holds for one property: a string (text, url, date, select
+ * element id), a number, true (checkbox), element or paper ids (multi_select,
+ * relation), or people.
+ */
+export type Value = string | number | boolean | string[] | PersonRef[]
 
 export interface PropertyValue {
   workspace_id: string
@@ -122,18 +144,37 @@ export interface ItemRow {
 export interface ItemsPage {
   items: ItemRow[]
   next_cursor: string
+  /** The papers the page's relation values point to that the reader may see. */
+  papers?: Record<string, PaperRef>
 }
 
 export interface FilterCondition {
   property: string
-  op: 'is' | 'contains' | 'on' | 'before' | 'after' | 'between' | 'starts_with' | 'is_empty' | 'is_not_empty'
+  op:
+    | 'is'
+    | 'contains'
+    | 'on'
+    | 'before'
+    | 'after'
+    | 'between'
+    | 'starts_with'
+    | 'equals'
+    | 'at_least'
+    | 'at_most'
+    | 'is_empty'
+    | 'is_not_empty'
   elements?: string[]
-  /** contains on a person property: user ids. */
+  /** contains on a person, created_by or updated_by property: user ids. */
   users?: string[]
+  /** contains on a relation property: paper ids. */
+  papers?: string[]
   date?: string
   from?: string
   to?: string
   text?: string
+  number?: number
+  /** IANA time zone the date conditions mean, for values with a time. */
+  tz?: string
 }
 
 export interface PaperRef {
@@ -362,6 +403,8 @@ export interface PaperView {
   /** An item's property values, and its database. */
   values?: PropertyValue[]
   database?: { id: string; title: string; properties: Property[] }
+  /** The papers an item's relation values point to that the reader may see. */
+  papers?: Record<string, PaperRef>
 }
 
 export interface BlocksPage {
@@ -387,6 +430,8 @@ export interface VersionView {
   children?: ChildOutcome[]
   /** An item's property values in the version. */
   values?: PropertyValue[]
+  /** The papers the version's relation values point to that the reader may see. */
+  papers?: Record<string, PaperRef>
 }
 
 export interface ChildOutcome {

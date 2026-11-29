@@ -86,6 +86,8 @@ var RequiredIndexes = []IndexSpec{
 	{CollectionGroup: colPapers, Fields: []IndexField{{"DatabaseID", IndexAsc}, {"Title", IndexDesc}}, Query: "ListItems (by title, descending)"},
 	{CollectionGroup: colPapers, Fields: []IndexField{{"DatabaseID", IndexAsc}, {"UpdatedAt", IndexDesc}}, Query: "ListItems (by update)"},
 	{CollectionGroup: colPapers, Fields: []IndexField{{"DatabaseID", IndexAsc}, {"CreatedAt", IndexDesc}}, Query: "ListItems (by creation)"},
+	{CollectionGroup: colPapers, Fields: []IndexField{{"DatabaseID", IndexAsc}, {"UpdatedAt", IndexAsc}}, Query: "ListItems (by update, oldest first)"},
+	{CollectionGroup: colPapers, Fields: []IndexField{{"DatabaseID", IndexAsc}, {"CreatedAt", IndexAsc}}, Query: "ListItems (by creation, oldest first)"},
 	{CollectionGroup: colProperties, Fields: []IndexField{{"DatabaseID", IndexAsc}, {"PropertyID", IndexAsc}, {"Value", IndexAsc}}, Query: "QueryPropertyValues (ascending, equal value)", Group: true},
 	{CollectionGroup: colProperties, Fields: []IndexField{{"DatabaseID", IndexAsc}, {"PropertyID", IndexAsc}, {"Value", IndexDesc}}, Query: "QueryPropertyValues (descending)", Group: true},
 }

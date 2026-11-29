@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/m-mizutani/papers/pkg/domain/model"
 )
@@ -394,9 +395,12 @@ func renderTable(table *model.Block, cells []*model.Block) string {
 
 // ValueText is how a property value reads in text: an element's value for
 // a select, the elements' values joined with ", " for a multi_select, the
-// people's "@name" joined with ", " for a person, and the string itself
-// otherwise. nil reads as "".
-func ValueText(prop *model.Property, v any) string {
+// people's "@name" joined with ", " for a person, the papers' titles joined
+// with ", " for a relation (from titles; unknown ones left out), the number
+// in its shortest form, "true" for a checked checkbox, RFC 3339 in UTC for
+// created_at and updated_at, the writer's label for created_by and
+// updated_by, and the string itself otherwise. nil reads as "".
+func ValueText(prop *model.Property, v any, titles map[model.PaperID]string) string {
 	if v == nil {
 		return ""
 	}
@@ -405,6 +409,18 @@ func ValueText(prop *model.Property, v any) string {
 			return prop.Elements[i].Value
 		}
 		return ""
+	}
+	switch x := v.(type) {
+	case time.Time:
+		return x.UTC().Format(time.RFC3339)
+	case model.Actor:
+		return x.Label()
+	case float64:
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	case int64:
+		return strconv.FormatInt(x, 10)
+	case bool:
+		return strconv.FormatBool(x)
 	}
 	switch prop.Type {
 	case model.PropertySelect:
@@ -416,6 +432,15 @@ func ValueText(prop *model.Property, v any) string {
 		for _, id := range ids {
 			if n := elem(id); n != "" {
 				names = append(names, n)
+			}
+		}
+		return strings.Join(names, ", ")
+	case model.PropertyRelation:
+		ids, _ := (&model.PropertyValue{Value: v}).Strings()
+		var names []string
+		for _, id := range ids {
+			if t, ok := titles[model.PaperID(id)]; ok {
+				names = append(names, t)
 			}
 		}
 		return strings.Join(names, ", ")
@@ -438,8 +463,9 @@ type DatabaseRow struct {
 }
 
 // RenderDatabase renders a database as its title and a Markdown table:
-// the title column, then one column per property in order.
-func RenderDatabase(title, titleColumn string, props []model.Property, rows []DatabaseRow) string {
+// the title column, then one column per property in order. titles names
+// the papers relation values point to.
+func RenderDatabase(title, titleColumn string, props []model.Property, rows []DatabaseRow, titles map[model.PaperID]string) string {
 	var b strings.Builder
 	if title != "" {
 		b.WriteString("# " + title + "\n\n")
@@ -453,7 +479,7 @@ func RenderDatabase(title, titleColumn string, props []model.Property, rows []Da
 	for _, r := range rows {
 		cells := []string{escapeCell(r.Title)}
 		for i := range props {
-			cells = append(cells, escapeCell(ValueText(&props[i], r.Values[props[i].ID])))
+			cells = append(cells, escapeCell(ValueText(&props[i], r.Values[props[i].ID], titles)))
 		}
 		b.WriteString("| " + strings.Join(cells, " | ") + " |\n")
 	}
@@ -470,7 +496,7 @@ func RenderItem(title string, props []model.Property, values map[model.PropertyI
 	}
 	var list []string
 	for i := range props {
-		if t := ValueText(&props[i], values[props[i].ID]); t != "" {
+		if t := ValueText(&props[i], values[props[i].ID], titles); t != "" {
 			list = append(list, "- "+props[i].Name+": "+t)
 		}
 	}

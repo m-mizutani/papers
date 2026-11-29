@@ -246,7 +246,7 @@ export class FrameDatabase {
         const { view: read } = await this.itemLink(p.item)
         const id = str(p.item, 'item')
         const [view, page] = await Promise.all([read ?? this.backend.getPaper(this.ws, id), this.backend.loadAllBlocks(this.ws, id)])
-        return { paper: view.paper, values: view.values ?? [], blocks: page.blocks }
+        return { paper: view.paper, values: view.values ?? [], blocks: page.blocks, papers: view.papers ?? {} }
       }
       case 'writeItem': {
         const { link: l } = await this.itemLink(p.item)

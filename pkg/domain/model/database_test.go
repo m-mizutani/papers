@@ -2,6 +2,7 @@ package model_test
 
 import (
 	"errors"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -35,7 +36,7 @@ func TestValidateProperties(t *testing.T) {
 	}
 	gt.NoError(t, model.ValidateProperties(good))
 
-	invalid(t, model.ValidateProperties([]model.Property{{ID: model.NewPropertyID(), Name: "X", Type: "number"}}))
+	invalid(t, model.ValidateProperties([]model.Property{{ID: model.NewPropertyID(), Name: "X", Type: "money"}}))
 	text := model.Property{ID: model.NewPropertyID(), Name: "Memo", Type: model.PropertyText, Elements: []model.Element{{ID: model.NewElementID(), Value: "a", Color: "gray"}}}
 	invalid(t, model.ValidateProperties([]model.Property{text}))
 	invalid(t, model.ValidateProperties([]model.Property{{ID: "bad", Name: "X", Type: model.PropertyText}}))
@@ -242,4 +243,112 @@ func TestValidDate(t *testing.T) {
 	gt.True(t, model.ValidDate("2028-02-29"))
 	gt.False(t, model.ValidDate("2027-02-29"))
 	gt.False(t, model.ValidDate("2026-1-1"))
+}
+
+func TestNumberValue(t *testing.T) {
+	// Property types spec T1, T2: a number is a finite float64.
+	n := model.Property{ID: model.NewPropertyID(), Name: "Estimate", Type: model.PropertyNumber}
+	for _, f := range []float64{3.5, -120, 0} {
+		v := gt.R1(model.NormalizeValue(&n, f)).NoError(t)
+		gt.Equal(t, v, any(f))
+		gt.Equal(t, model.CurrentValue([]model.Property{n}, &model.PropertyValue{PropertyID: n.ID, Value: v}), any(f))
+	}
+	gt.Nil(t, gt.R1(model.NormalizeValue(&n, nil)).NoError(t))
+	for _, bad := range []any{"3", math.NaN(), math.Inf(1), true, []any{1.0}} {
+		_, err := model.NormalizeValue(&n, bad)
+		invalid(t, err)
+	}
+}
+
+func TestCheckboxValue(t *testing.T) {
+	// T8, T9: only true is stored; false clears.
+	c := model.Property{ID: model.NewPropertyID(), Name: "Blocked", Type: model.PropertyCheckbox}
+	gt.Equal(t, gt.R1(model.NormalizeValue(&c, true)).NoError(t), any(true))
+	gt.Nil(t, gt.R1(model.NormalizeValue(&c, false)).NoError(t))
+	_, err := model.NormalizeValue(&c, "true")
+	invalid(t, err)
+	gt.Nil(t, model.CurrentValue([]model.Property{c}, &model.PropertyValue{PropertyID: c.ID, Value: false}))
+}
+
+func TestURLValue(t *testing.T) {
+	// T13, T14
+	u := model.Property{ID: model.NewPropertyID(), Name: "Spec", Type: model.PropertyURL}
+	gt.Equal(t, gt.R1(model.NormalizeValue(&u, "https://example.com/a?b=1")).NoError(t), any("https://example.com/a?b=1"))
+	gt.R1(model.NormalizeValue(&u, "http://localhost:8080/x")).NoError(t)
+	for _, bad := range []string{"javascript:alert(1)", "example.com", "https://", "ftp://example.com", "https://exa mple.com", "https://example.com/\n"} {
+		_, err := model.NormalizeValue(&u, bad)
+		invalid(t, err)
+	}
+}
+
+func TestRelationValue(t *testing.T) {
+	// T41, T42: paper ids, de-duplicated and sorted, at most 50.
+	r := model.Property{ID: model.NewPropertyID(), Name: "Related", Type: model.PropertyRelation}
+	a, b := string(model.NewPaperID()), string(model.NewPaperID())
+	want := []string{a, b}
+	if a > b {
+		want = []string{b, a}
+	}
+	gt.Equal(t, gt.R1(model.NormalizeValue(&r, []any{b, a, b})).NoError(t), any(want))
+	gt.Nil(t, gt.R1(model.NormalizeValue(&r, []any{})).NoError(t))
+	var many []any
+	for range 51 {
+		many = append(many, string(model.NewPaperID()))
+	}
+	gt.R1(model.NormalizeValue(&r, many[:50])).NoError(t)
+	_, err := model.NormalizeValue(&r, many)
+	invalid(t, err)
+	_, err = model.NormalizeValue(&r, []any{"not an id"})
+	invalid(t, err)
+	_, err = model.NormalizeValue(&r, a)
+	invalid(t, err)
+}
+
+func TestAutoProperties(t *testing.T) {
+	// T24, T26: one of each automatic type, never written.
+	ca := model.Property{ID: model.NewPropertyID(), Name: "Created at", Type: model.PropertyCreatedAt}
+	cb := model.Property{ID: model.NewPropertyID(), Name: "Created by", Type: model.PropertyCreatedBy}
+	gt.NoError(t, model.ValidateProperties([]model.Property{ca, cb}))
+	ca2 := model.Property{ID: model.NewPropertyID(), Name: "Created 2", Type: model.PropertyCreatedAt}
+	invalid(t, model.ValidateProperties([]model.Property{ca, ca2}))
+	_, err := model.NormalizeValue(&ca, "2026-12-10")
+	invalid(t, err)
+	_, err = model.NormalizeValue(&cb, nil)
+	invalid(t, err)
+	gt.True(t, model.PropertyUpdatedBy.IsAuto())
+	gt.False(t, model.PropertyRelation.IsAuto())
+	gt.True(t, model.PropertyNumber.Sortable())
+	gt.False(t, model.PropertyCheckbox.Sortable())
+	gt.False(t, model.PropertyRelation.Sortable())
+	gt.False(t, model.PropertyCreatedBy.Sortable())
+
+	actor := model.Actor{Kind: model.ActorHuman, UserID: model.NewUserID(), Name: "a"}
+	at := time.Date(2026, 11, 28, 16, 0, 0, 0, time.UTC)
+	item := &model.Paper{CreatedAt: at, CreatedBy: actor, UpdatedAt: at.Add(time.Hour), UpdatedBy: actor}
+	gt.Equal(t, model.AutoValue(model.PropertyCreatedAt, item), any(at))
+	gt.Equal(t, model.AutoValue(model.PropertyUpdatedBy, item), any(actor))
+	gt.Nil(t, model.AutoValue(model.PropertyText, item))
+}
+
+func TestPropertyValueValidateNumberAndCheckbox(t *testing.T) {
+	actor := model.Actor{Kind: model.ActorHuman, UserID: model.NewUserID(), Name: "a"}
+	v := &model.PropertyValue{WorkspaceID: "ws", DatabaseID: model.NewPaperID(), PaperID: model.NewPaperID(), PropertyID: model.NewPropertyID(), UpdatedBy: actor, UpdatedAt: time.Now()}
+	for _, good := range []any{1.5, true} {
+		c := *v
+		c.Value = good
+		gt.NoError(t, c.Validate())
+	}
+	for _, bad := range []any{false, math.NaN()} {
+		c := *v
+		c.Value = bad
+		invalid(t, c.Validate())
+	}
+}
+
+func TestValueCursorNumber(t *testing.T) {
+	// T5: a number sort continues from a number.
+	v := &model.PropertyValue{PaperID: model.NewPaperID(), Value: 12.5}
+	c := gt.R1(model.ParseValueCursor(model.EncodeValueCursor(v))).NoError(t)
+	gt.Equal(t, c.Value, any(12.5))
+	gt.Equal(t, c.Item, v.PaperID)
 }

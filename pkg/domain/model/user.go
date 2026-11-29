@@ -3,6 +3,7 @@ package model
 import (
 	"strings"
 	"time"
+	_ "time/tzdata" // embedded so that LoadTimeZone works in images without zone files
 
 	"github.com/m-mizutani/goerr/v2"
 )
@@ -22,6 +23,22 @@ type User struct {
 	// Anonymous marks a user created by --anonymous mode for a browser
 	// without a session. It has no Identity; only its session leads to it.
 	Anonymous bool `json:"anonymous,omitempty"`
+	// TimeZone is the IANA time zone the user enters and reads times in;
+	// empty until set.
+	TimeZone string `json:"time_zone,omitempty"`
+}
+
+// LoadTimeZone reads an IANA time zone name. "Local" and "" are refused:
+// a name must mean the same zone on every server.
+func LoadTimeZone(name string) (*time.Location, error) {
+	if name == "" || name == "Local" || len(name) > 64 {
+		return nil, goerr.Wrap(ErrInvalidArgument, "unknown time zone", goerr.V("time_zone", name))
+	}
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		return nil, goerr.Wrap(ErrInvalidArgument, "unknown time zone", goerr.V("time_zone", name))
+	}
+	return loc, nil
 }
 
 // AnonymousEmailDomain is the domain of the synthesized email of anonymous
@@ -46,6 +63,11 @@ func (u *User) Validate() error {
 	}
 	if u.Email == "" {
 		return goerr.Wrap(ErrInvalidArgument, "user email is required", goerr.V("user_id", u.ID))
+	}
+	if u.TimeZone != "" {
+		if _, err := LoadTimeZone(u.TimeZone); err != nil {
+			return err
+		}
 	}
 	return nil
 }

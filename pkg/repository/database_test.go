@@ -28,6 +28,11 @@ func databaseIn(t *testing.T, repo interfaces.Repository, ws model.WorkspaceID, 
 		}},
 		{ID: model.NewPropertyID(), Name: "Memo", Type: model.PropertyText},
 		{ID: model.NewPropertyID(), Name: "Owner", Type: model.PropertyPerson},
+		{ID: model.NewPropertyID(), Name: "Estimate", Type: model.PropertyNumber},
+		{ID: model.NewPropertyID(), Name: "Blocked", Type: model.PropertyCheckbox},
+		{ID: model.NewPropertyID(), Name: "Spec", Type: model.PropertyURL},
+		{ID: model.NewPropertyID(), Name: "Related", Type: model.PropertyRelation},
+		{ID: model.NewPropertyID(), Name: "Created by", Type: model.PropertyCreatedBy},
 	}
 	var items []*model.Paper
 	for i, title := range titles {
@@ -67,6 +72,7 @@ func TestDatabaseRoundTrip(t *testing.T) {
 		ws := newWorkspaceID()
 		db, items := databaseIn(t, repo, ws, "A", "B")
 		status, due, tags, memo, owner := db.Properties[0], db.Properties[1], db.Properties[2], db.Properties[3], db.Properties[4]
+		estimate, blocked, spec, related := db.Properties[5], db.Properties[6], db.Properties[7], db.Properties[8]
 		a := items[0]
 		vals := []*model.PropertyValue{
 			valueOf(db, a, status.ID, string(status.Elements[1].ID)),
@@ -74,6 +80,10 @@ func TestDatabaseRoundTrip(t *testing.T) {
 			valueOf(db, a, tags.ID, []string{string(tags.Elements[0].ID)}),
 			valueOf(db, a, memo.ID, "sort by relevance"),
 			valueOf(db, a, owner.ID, model.PeopleValue([]model.PersonRef{{UserID: model.NewUserID(), Name: "Ann"}, {UserID: model.NewUserID(), Name: "Bob"}})),
+			valueOf(db, a, estimate.ID, 3.5),
+			valueOf(db, a, blocked.ID, true),
+			valueOf(db, a, spec.ID, "https://example.com/spec"),
+			valueOf(db, a, related.ID, []string{string(items[1].ID)}),
 		}
 		gt.NoError(t, repo.RunTx(ctx, ws, func(tx interfaces.Tx) error {
 			for _, v := range vals {
@@ -98,7 +108,7 @@ func TestDatabaseRoundTrip(t *testing.T) {
 		}
 		refs = append(refs, model.PropertyValueRef{PaperID: items[1].ID, PropertyID: status.ID})
 		read := gt.R1(repo.GetPropertyValues(ctx, ws, refs)).NoError(t)
-		gt.A(t, read).Length(5)
+		gt.A(t, read).Length(len(vals))
 		byProp := map[model.PropertyID]*model.PropertyValue{}
 		for _, v := range read {
 			byProp[v.PropertyID] = v
@@ -119,10 +129,12 @@ func TestDatabaseRoundTrip(t *testing.T) {
 				l, ok := r.People()
 				gt.True(t, ok)
 				gt.Equal(t, l, want)
-			} else {
-				s, ok := r.Str()
+			} else if s, ok := v.Str(); ok {
+				got, ok := r.Str()
 				gt.True(t, ok)
-				gt.Equal(t, s, v.Value.(string))
+				gt.Equal(t, got, s)
+			} else {
+				gt.Equal(t, r.Value, v.Value)
 			}
 		}
 
@@ -132,7 +144,7 @@ func TestDatabaseRoundTrip(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			gt.A(t, list).Length(5)
+			gt.A(t, list).Length(len(vals))
 			if err := tx.DeletePropertyValue(a.ID, memo.ID); err != nil {
 				return err
 			}
@@ -140,13 +152,13 @@ func TestDatabaseRoundTrip(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			gt.A(t, list).Length(4)
+			gt.A(t, list).Length(len(vals) - 1)
 			got, err := tx.GetPropertyValues([]model.PropertyValueRef{{PaperID: a.ID, PropertyID: memo.ID}})
 			gt.A(t, got).Length(0)
 			return err
 		}))
 		left := gt.R1(repo.GetPropertyValues(ctx, ws, refs)).NoError(t)
-		gt.A(t, left).Length(4)
+		gt.A(t, left).Length(len(vals) - 1)
 
 		// a version keeps an item's values
 		v := &model.Version{
@@ -270,8 +282,51 @@ func TestQueryPropertyValues(t *testing.T) {
 		gt.Equal(t, ids(newest), []model.PaperID{items[2].ID, items[1].ID})
 		last, _ := gt.R2(repo.ListItems(ctx, ws, db.ID, model.ItemQuery{Sort: model.ItemSortCreated, Desc: true, Limit: 2, Cursor: next})).NoError(t)
 		gt.Equal(t, ids(last), []model.PaperID{items[0].ID})
-		_, _, err := repo.ListItems(ctx, ws, db.ID, model.ItemQuery{Sort: model.ItemSortUpdated, Limit: 2})
-		gt.Error(t, err)
+		// Property types spec T34: created and updated read oldest first too.
+		oldest, next := gt.R2(repo.ListItems(ctx, ws, db.ID, model.ItemQuery{Sort: model.ItemSortCreated, Limit: 2})).NoError(t)
+		gt.Equal(t, ids(oldest), []model.PaperID{items[0].ID, items[1].ID})
+		rest, _ := gt.R2(repo.ListItems(ctx, ws, db.ID, model.ItemQuery{Sort: model.ItemSortCreated, Limit: 2, Cursor: next})).NoError(t)
+		gt.Equal(t, ids(rest), []model.PaperID{items[2].ID})
+		byUpdate, _ := gt.R2(repo.ListItems(ctx, ws, db.ID, model.ItemQuery{Sort: model.ItemSortUpdated, Limit: 10})).NoError(t)
+		gt.Equal(t, ids(byUpdate), []model.PaperID{items[0].ID, items[1].ID, items[2].ID})
+	})
+
+	runRepositoryTest(t, "number values", func(t *testing.T, repo interfaces.Repository) {
+		// Property types spec T5: number values come in numeric order, page
+		// after page, without repeats or gaps.
+		ctx := context.Background()
+		ws := newWorkspaceID()
+		titles := make([]string, 120)
+		for i := range titles {
+			titles[i] = "item"
+		}
+		db, items := databaseIn(t, repo, ws, titles...)
+		estimate := db.Properties[5]
+		gt.NoError(t, repo.RunTx(ctx, ws, func(tx interfaces.Tx) error {
+			for i, it := range items {
+				// 119, 118, …, 0 with a fraction, so numeric and text orders differ
+				if err := tx.PutPropertyValue(valueOf(db, it, estimate.ID, float64(len(items)-1-i)+0.5)); err != nil {
+					return err
+				}
+			}
+			return nil
+		}))
+		var got []float64
+		cursor := ""
+		for range 5 {
+			page, next := gt.R2(repo.QueryPropertyValues(ctx, ws, db.ID, model.PropertyValueQuery{Property: estimate.ID, Limit: 50, Cursor: cursor})).NoError(t)
+			for _, v := range page {
+				got = append(got, v.Value.(float64))
+			}
+			if next == "" {
+				break
+			}
+			cursor = next
+		}
+		gt.Equal(t, len(got), 120)
+		for i := range got {
+			gt.Equal(t, got[i], float64(i)+0.5)
+		}
 	})
 }
 

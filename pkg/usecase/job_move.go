@@ -70,6 +70,10 @@ type moveSource struct {
 	// an item's property values.
 	items  []model.PaperID
 	values []*model.PropertyValue
+	// relations are an item's relation properties, and related the papers
+	// their values name that come along; the others are dropped.
+	relations map[model.PropertyID]bool
+	related   map[model.PaperID]bool
 }
 
 func (u *UseCases) readMoveSource(ctx context.Context, j *model.Job, it *model.JobItem) (*moveSource, error) {
@@ -159,6 +163,9 @@ func (u *UseCases) readMoveSource(ctx context.Context, j *model.Job, it *model.J
 		if err != nil {
 			return nil, goerr.Wrap(err, "failed to read property values", goerr.V("paper_id", it.PaperID))
 		}
+		if err := u.readRelated(ctx, j, src); err != nil {
+			return nil, err
+		}
 	}
 	if src.latest != nil {
 		for _, vb := range src.latest.Blocks {
@@ -199,6 +206,71 @@ func (s *moveSource) revs() func(id model.BlockID, rev int64, inVersion bool) in
 		}
 		return 2
 	}
+}
+
+// readRelated finds which papers the item's relation values (now and in
+// its latest version) name come along.
+func (u *UseCases) readRelated(ctx context.Context, j *model.Job, src *moveSource) error {
+	src.relations, src.related = map[model.PropertyID]bool{}, map[model.PaperID]bool{}
+	db, err := u.repo.GetPaper(ctx, j.WorkspaceID, src.paper.DatabaseID)
+	if err != nil {
+		return goerr.Wrap(err, "failed to read the item's database", goerr.V("database_id", src.paper.DatabaseID))
+	}
+	for _, prop := range db.Properties {
+		if prop.Type == model.PropertyRelation {
+			src.relations[prop.ID] = true
+		}
+	}
+	var ids []model.PaperID
+	add := func(prop model.PropertyID, v any) {
+		if !src.relations[prop] {
+			return
+		}
+		l, _ := (&model.PropertyValue{Value: v}).Strings()
+		for _, id := range l {
+			ids = append(ids, model.PaperID(id))
+		}
+	}
+	for _, v := range src.values {
+		add(v.PropertyID, v.Value)
+	}
+	if src.latest != nil {
+		for _, v := range src.latest.Values {
+			add(v.PropertyID, v.Value)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	slices.Sort(ids)
+	along, err := u.repo.GetJobItems(ctx, j.WorkspaceID, j.ID, slices.Compact(ids))
+	if err != nil {
+		return goerr.Wrap(err, "failed to read job items")
+	}
+	for _, k := range along {
+		src.related[k.PaperID] = true
+	}
+	return nil
+}
+
+// mapValue is a value of the item as copied: a relation keeps the papers
+// that come along, under their new IDs, and is nil when none does.
+func (s *moveSource) mapValue(j *model.Job, prop model.PropertyID, v any) any {
+	if !s.relations[prop] {
+		return v
+	}
+	l, _ := (&model.PropertyValue{Value: v}).Strings()
+	var out []string
+	for _, id := range l {
+		if s.related[model.PaperID(id)] {
+			out = append(out, string(copyPaperID(j, model.PaperID(id))))
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	slices.Sort(out)
+	return out
 }
 
 // withoutComments drops the comment spans of a copied block's text,
@@ -300,6 +372,9 @@ func (u *UseCases) copyStep(ctx context.Context, j *model.Job) error {
 			for _, v := range src.values {
 				cv := v.Clone()
 				cv.WorkspaceID, cv.DatabaseID, cv.PaperID = dst, d.DatabaseID, d.ID
+				if cv.Value = src.mapValue(j, v.PropertyID, v.Value); cv.Value == nil {
+					continue
+				}
 				if err := tx.PutPropertyValue(cv); err != nil {
 					return err
 				}
@@ -371,7 +446,11 @@ func (u *UseCases) copyStep(ctx context.Context, j *model.Job) error {
 			v := &model.Version{
 				WorkspaceID: dst, PaperID: it.CopyID, Number: 1, Title: src.latest.Title,
 				Note: src.latest.Note, CreatedBy: src.latest.CreatedBy, CreatedAt: src.latest.CreatedAt,
-				Values: src.latest.Values,
+			}
+			for _, vv := range src.latest.Values {
+				if vv.Value = src.mapValue(j, vv.PropertyID, vv.Value); vv.Value != nil {
+					v.Values = append(v.Values, vv)
+				}
 			}
 			for _, vb := range src.vblocks {
 				nvb := model.VersionBlock{BlockID: copyBlockID(j, vb.BlockID), Rev: revOf(vb.BlockID, vb.Rev, true), Order: vb.Order}

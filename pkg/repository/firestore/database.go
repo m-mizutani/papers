@@ -175,8 +175,8 @@ func itemSortField(s model.ItemSort) string {
 	return "UpdatedAt"
 }
 
-// ListItems uses the papers indexes on (DatabaseID, Title asc / desc) and
-// (DatabaseID, UpdatedAt / CreatedAt desc).
+// ListItems uses the papers indexes on (DatabaseID, Title / UpdatedAt /
+// CreatedAt, ascending or descending).
 func (r *Repository) ListItems(ctx context.Context, ws model.WorkspaceID, db model.PaperID, q model.ItemQuery) ([]*model.Paper, string, error) {
 	if err := q.Validate(); err != nil {
 		return nil, "", err

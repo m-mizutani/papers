@@ -125,3 +125,30 @@ test('a document the frame reloads is not connected, and its calls fail with una
   await frameOf(page).locator('#reload').click()
   await expect(frameOf(page).locator('#state')).toHaveText('error unavailable')
 })
+
+// A document that writes a number into the first item and reads it back.
+const NUMBER_HTML = `<!doctype html><html><body>
+<p id="state">loading</p>
+<script>
+(async () => {
+  const db = (await papers.db.databases())[0]
+  const est = db.paper.properties.find((p) => p.type === 'number')
+  const first = (await papers.db.items(db.id, { limit: 10 })).items[0].item.id
+  await papers.db.setValues(db.id, first, { [est.id]: 1200.5 })
+  const again = await papers.db.items(db.id, { limit: 10 })
+  const v = again.items[0].values.find((x) => x.property_id === est.id)
+  document.getElementById('state').textContent = 'read ' + (v ? typeof v.value + ' ' + v.value : 'nothing')
+})().catch((e) => { document.getElementById('state').textContent = 'error ' + (e && e.code) })
+</script></body></html>`
+
+test('T37 the frame writes a number and reads the same number back', async ({ page, request }) => {
+  const { db } = await seed(request)
+  const res = await call<{ refs: Record<string, string> }>(request, 'POST', `/workspaces/${WS}/papers/${db.id}/ops`, { ops: [
+    { op: 'add_property', name: 'Estimate', property_type: 'number', ref: 'n' },
+  ] })
+  const html = await call<Paper>(request, 'POST', `/workspaces/${WS}/papers`, { title: unique('Estimator'), parent: await homeOf(request), kind: 'html', html: NUMBER_HTML, databases: [{ id: db.id, write: true }] })
+  await openPaper(page, html.id)
+  await expect(frameOf(page).locator('#state')).toHaveText('read number 1200.5')
+  const items = await call<{ items: { values: { property_id: string; value: unknown }[] }[] }>(request, 'GET', `/workspaces/${WS}/papers/${db.id}/items?limit=10`)
+  expect(items.items[0]?.values.find((v) => v.property_id === res.refs.n)?.value).toBe(1200.5)
+})

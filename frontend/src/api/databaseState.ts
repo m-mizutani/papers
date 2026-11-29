@@ -1,4 +1,4 @@
-import type { Element, ItemRow, Paper, PaperEvent, PersonRef, Property, PropertyValue, Value } from './types'
+import type { Actor, AutoPropertyType, Element, ItemRow, Paper, PaperEvent, PaperRef, PersonRef, Property, PropertyType, PropertyValue, Value } from './types'
 
 // The state of an open database: its definitions and the items read so far,
 // in the order they were read (the database's order, or a sort). Events
@@ -135,7 +135,45 @@ export function shownValue(prop: Property, v: PropertyValue | undefined): Value 
     const people = asPeople(v.value)
     return people.length > 0 ? people : undefined
   }
+  if (prop.type === 'number') return typeof v.value === 'number' && Number.isFinite(v.value) ? v.value : undefined
+  if (prop.type === 'checkbox') return v.value === true ? true : undefined
+  if (prop.type === 'relation') {
+    if (!Array.isArray(v.value)) return undefined
+    const ids = (v.value as unknown[]).filter((id): id is string => typeof id === 'string')
+    return ids.length > 0 ? ids : undefined
+  }
+  if (isAuto(prop.type)) return undefined
   return typeof v.value === 'string' ? v.value : undefined
+}
+
+/** Whether papers fills in the type's values from the item (created_at, created_by, updated_at, updated_by). */
+export function isAuto(t: PropertyType): t is AutoPropertyType {
+  return t === 'created_at' || t === 'created_by' || t === 'updated_at' || t === 'updated_by'
+}
+
+/** The types an items query sorts by (multi_select, person, checkbox, relation, created_by and updated_by do not sort). */
+export function sortable(t: PropertyType): boolean {
+  return t === 'text' || t === 'number' || t === 'url' || t === 'date' || t === 'select' || t === 'created_at' || t === 'updated_at'
+}
+
+/** What an automatic property shows for an item: an instant or a writer. */
+export function autoValue(t: AutoPropertyType, item: Paper): string | Actor {
+  switch (t) {
+    case 'created_at': return item.created_at
+    case 'created_by': return item.created_by
+    case 'updated_at': return item.updated_at
+    case 'updated_by': return item.updated_by
+  }
+}
+
+/** The papers a relation value points to that the reader may see (those in papers), in the value's order. */
+export function relationTargets(v: Value | undefined, papers: Record<string, PaperRef> | Map<string, PaperRef>): PaperRef[] {
+  if (!Array.isArray(v)) return []
+  const get = (id: string) => (papers instanceof Map ? papers.get(id) : papers[id])
+  return (v as unknown[]).flatMap((id) => {
+    const r = typeof id === 'string' ? get(id) : undefined
+    return r ? [r] : []
+  })
 }
 
 /** The people of a person value; anything else reads as none. */

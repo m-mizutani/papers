@@ -37,3 +37,19 @@ func (a Actor) Validate() error {
 	}
 	return nil
 }
+
+// Label is how a writer is shown: "Claude (for Alice)", or a person,
+// marked when they wrote through the API (D7).
+func (a Actor) Label() string {
+	switch {
+	case a.Kind == ActorAgent && a.AgentName != "":
+		return a.AgentName + " (for " + a.Name + ")"
+	case a.Kind == ActorAgent:
+		return "agent (for " + a.Name + ")"
+	case a.Kind == ActorSystem:
+		return "papers"
+	case a.TokenID != "":
+		return a.Name + " (via API)"
+	}
+	return a.Name
+}

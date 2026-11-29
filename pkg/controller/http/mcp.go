@@ -14,6 +14,7 @@ import (
 	"github.com/m-mizutani/papers/pkg/domain/markup"
 	"github.com/m-mizutani/papers/pkg/domain/model"
 	"github.com/m-mizutani/papers/pkg/usecase"
+	"github.com/m-mizutani/papers/pkg/usecase/markdown"
 	"github.com/m-mizutani/papers/pkg/utils/logging"
 )
 
@@ -58,12 +59,17 @@ Ops (papers_write; one batch is atomic, at most 240 blocks / 3 MiB)
 
 Databases (tables of papers, like Notion databases)
 - A database is a paper of kind "database" (papers_create_paper with kind:"database", or insert {"type":"paper","paper_kind":"database"}). It has no body and no versions; it holds property definitions (columns) and its items in order. Each item is a paper of kind "item" with a body of its own; it stays in its database.
-- Property types: text, date (YYYY-MM-DD), select, multi_select, person. A person value is a list of people, each {"user_id":"<id>","name":"<name>"} from papers_find_users. select and multi_select choose from elements: each element has an id and a value (the text people see). Property values store element ids, never the text: renaming an element changes every item at once.
+- Property types: text, number, checkbox, url, date, select, multi_select, person, relation, and the automatic created_at, created_by, updated_at, updated_by.
+  number is a JSON number. checkbox is true (false or null clears it). url is an http:// or https:// URL.
+  date is "YYYY-MM-DD", a time "YYYY-MM-DDTHH:MM" with Z or an offset such as +09:00 (a time without one is refused), or a period "start/end" of two of the same form (end not before start). Times are stored and read in UTC; write them in the time zone of the person you act for (time_zone in papers_guide; UTC when it is not set).
+  A person value is a list of people, each {"user_id":"<id>","name":"<name>"} from papers_find_users. A relation value is a list of paper ids of the same workspace (at most 50; find them with papers_search); papers_read returns it as [{"id","title"}] of the papers you may see.
+  select and multi_select choose from elements: each element has an id and a value (the text people see). Property values store element ids, never the text: renaming an element changes every item at once.
+  papers fills in created_at, created_by, updated_at and updated_by from the item (one of each per database); they cannot be set. papers_read shows the times in RFC 3339 and the writers by name.
 - papers_read on a database returns its properties (with element ids and values) and a page of items with their property values; pass filter and sort to narrow and order them. papers_read on an item also returns its property values.
 - Write a database with papers_write on the database. Ops:
   {"op":"add_property","name":"Status","property_type":"select","ref":"p1"}  update_property {property, name}  move_property {property, after}  delete_property {property}
   {"op":"add_element","property":"<id>|ref:p1","value":"Doing","color":"blue","ref":"e1"}  update_element {property, element, value?, color?}  move_element {property, element, after}  delete_element {property, element}
-  {"op":"insert_item","title":"...","set":{"<property id>":"<value>"},"ref":"i1"}  {"op":"set_values","item":"<id>","set":{"<property id>":"ref:e1","<multi id>":["<element id>"],"<date id>":"2026-12-10","<text id>":"...","<person id>":[{"user_id":"<user id>","name":"..."}],"<id>":null}}  move_item {item, after}  set_title {title}  set_icon {icon}
+  {"op":"insert_item","title":"...","set":{"<property id>":"<value>"},"ref":"i1"}  {"op":"set_values","item":"<id>","set":{"<property id>":"ref:e1","<multi id>":["<element id>"],"<date id>":"2026-12-10","<time id>":"2026-12-10T09:30+09:00","<period id>":"2026-12-10/2026-12-12","<number id>":3,"<checkbox id>":true,"<relation id>":["<paper id>"],"<text id>":"...","<person id>":[{"user_id":"<user id>","name":"..."}],"<id>":null}}  move_item {item, after}  set_title {title}  set_icon {icon}
   Create an element and use it in one batch through its ref. null or "" clears a value. Colors: gray brown orange yellow green blue purple pink red.
 - Item bodies, titles and versions are written as for any paper (papers_write / papers_save_version on the item). A version of an item includes its property values.
 
@@ -159,6 +165,9 @@ type mcpGuideOut struct {
 	// Sandbox says what HTML (HTML papers, html and svg blocks) may load
 	// in the workspace.
 	Sandbox string `json:"sandbox,omitempty"`
+	// TimeZone is the time zone of the person the caller acts for, in
+	// which to write times; UTC when they have not set one.
+	TimeZone string `json:"time_zone,omitempty"`
 }
 
 const (
@@ -224,8 +233,8 @@ type mcpReadIn struct {
 	After       string                    `json:"after,omitempty" jsonschema:"cursor from a previous read (next) to continue a long paper"`
 	Limit       int                       `json:"limit,omitempty" jsonschema:"max top-level blocks (default 200); 0 with at reads the whole version"`
 	TOC         bool                      `json:"toc,omitempty" jsonschema:"only headings and child papers, to find your way in a long paper"`
-	Filter      []usecase.FilterCondition `json:"filter,omitempty" jsonschema:"database only: conditions all items must meet, e.g. [{\"property\":\"<id>\",\"op\":\"is\",\"elements\":[\"<element id>\"]}]; ops: is (select), contains (multi_select, with elements; person, with users), on/before/after (date, with date), between (date, with from and to), starts_with (text, with text), is_empty, is_not_empty"`
-	Sort        string                    `json:"sort,omitempty" jsonschema:"database only: <property id>|title|created|updated followed by :asc or :desc"`
+	Filter      []usecase.FilterCondition `json:"filter,omitempty" jsonschema:"database only: conditions all items must meet, e.g. [{\"property\":\"<id>\",\"op\":\"is\",\"elements\":[\"<element id>\"]}]; ops: is (select), contains (multi_select, with elements; person, created_by, updated_by, with users; relation, with papers), on/before/after (date, created_at, updated_at, with date YYYY-MM-DD), between (the same, with from and to), starts_with (text, url, with text), equals/at_least/at_most (number, with number), is_empty, is_not_empty; date conditions take tz (an IANA time zone, default UTC) for values with a time"`
+	Sort        string                    `json:"sort,omitempty" jsonschema:"database only: <property id> (text, number, url, date, select, created_at, updated_at)|title|created|updated followed by :asc or :desc"`
 }
 
 // mcpValue is a property value with what it reads as.
@@ -245,17 +254,30 @@ type mcpItem struct {
 	Values []mcpValue    `json:"values"`
 }
 
-func toMCPValues(props []model.Property, values []*model.PropertyValue) []mcpValue {
+// mcpRelated is a paper a relation value points to.
+type mcpRelated struct {
+	ID    model.PaperID `json:"id"`
+	Title string        `json:"title"`
+}
+
+// toMCPValues lists an item's values in property order: its stored values
+// (relation values as the papers' IDs and titles, only those in papers)
+// and what its automatic properties show (RFC 3339 times, writer labels).
+func toMCPValues(props []model.Property, item *model.Paper, values []*model.PropertyValue, papers map[model.PaperID]*usecase.PaperRef) []mcpValue {
 	out := []mcpValue{}
-	for _, v := range values {
-		prop := model.FindProperty(props, v.PropertyID)
-		if prop == nil {
+	cur := usecase.ValueMap(props, item, values)
+	for i := range props {
+		prop := &props[i]
+		v, ok := cur[prop.ID]
+		if !ok || v == nil {
 			continue
 		}
-		mv := mcpValue{PropertyID: v.PropertyID, Property: prop.Name, Value: v.Value}
-		if prop.Type.HasElements() {
-			ids, _ := v.Strings()
-			if s, ok := v.Str(); ok {
+		mv := mcpValue{PropertyID: prop.ID, Property: prop.Name, Value: v}
+		pv := &model.PropertyValue{Value: v}
+		switch {
+		case prop.Type.HasElements():
+			ids, _ := pv.Strings()
+			if s, ok := pv.Str(); ok {
 				ids = []string{s}
 			}
 			for _, id := range ids {
@@ -263,6 +285,17 @@ func toMCPValues(props []model.Property, values []*model.PropertyValue) []mcpVal
 					mv.ElementValues = append(mv.ElementValues, prop.Elements[i].Value)
 				}
 			}
+		case prop.Type == model.PropertyRelation:
+			ids, _ := pv.Strings()
+			related := []mcpRelated{}
+			for _, id := range ids {
+				if r := papers[model.PaperID(id)]; r != nil {
+					related = append(related, mcpRelated{ID: r.ID, Title: r.Title})
+				}
+			}
+			mv.Value = related
+		case prop.Type.IsAuto():
+			mv.Value = markdown.ValueText(prop, v, nil)
 		}
 		out = append(out, mv)
 	}
@@ -427,21 +460,8 @@ type mcpDiffIn struct {
 	To          string            `json:"to,omitempty" jsonschema:"version number, latest, or omit for the current state"`
 }
 
-// actorLabel is how a writer is shown: "Claude (for Alice)", or a person,
-// marked when they wrote through the API (D7).
-func actorLabel(a model.Actor) string {
-	switch {
-	case a.Kind == model.ActorAgent && a.AgentName != "":
-		return a.AgentName + " (for " + a.Name + ")"
-	case a.Kind == model.ActorAgent:
-		return "agent (for " + a.Name + ")"
-	case a.Kind == model.ActorSystem:
-		return "papers"
-	case a.TokenID != "":
-		return a.Name + " (via API)"
-	}
-	return a.Name
-}
+// actorLabel is how a writer is shown (model.Actor.Label).
+func actorLabel(a model.Actor) string { return a.Label() }
 
 const timeLayout = "2006-01-02T15:04:05Z07:00"
 
@@ -488,13 +508,16 @@ func toMCPBlocks(blocks []*model.Block) []mcpBlock {
 func (s *Server) registerMCPTools(server *mcp.Server) {
 	addTool(server, "papers_guide", "Explain papers, block types, ops and the workspace's rules. Call once before writing. With topic html_database, the guide to HTML that reads and writes databases (papers.db).",
 		func(ctx context.Context, p *model.Principal, in mcpGuideIn) (mcpGuideOut, error) {
-			out := mcpGuideOut{Guide: mcpInstructions, BlockTypes: blockTypeInfos(), Palette: markup.Palette}
+			out := mcpGuideOut{Guide: mcpInstructions, BlockTypes: blockTypeInfos(), Palette: markup.Palette, TimeZone: "UTC"}
+			if p.User.TimeZone != "" {
+				out.TimeZone = p.User.TimeZone
+			}
 			if in.Topic != "" {
 				guide, ok := guideTopics[in.Topic]
 				if !ok {
 					return mcpGuideOut{}, goerr.Wrap(model.ErrInvalidArgument, "unknown topic; the topics are: html_database", goerr.V("topic", in.Topic))
 				}
-				out = mcpGuideOut{Guide: guide}
+				out = mcpGuideOut{Guide: guide, TimeZone: out.TimeZone}
 			}
 			if in.WorkspaceID == "" {
 				return out, nil
@@ -718,13 +741,13 @@ func (s *Server) mcpRead(ctx context.Context, p *model.Principal, in mcpReadIn) 
 		}
 		out.Properties, out.Items, out.Next = view.Paper.Properties, []mcpItem{}, page.NextCursor
 		for _, r := range page.Items {
-			out.Items = append(out.Items, mcpItem{ID: r.Item.ID, Title: r.Item.Title, Icon: r.Item.Icon, Values: toMCPValues(view.Paper.Properties, r.Values)})
+			out.Items = append(out.Items, mcpItem{ID: r.Item.ID, Title: r.Item.Title, Icon: r.Item.Icon, Values: toMCPValues(view.Paper.Properties, r.Item, r.Values, page.Papers)})
 		}
 		out.URL, out.Blocks = s.paperURL(in.WorkspaceID, q.ID, ""), []mcpBlock{}
 		return out, nil
 	}
 	if view.Database != nil {
-		out.Properties, out.Values = view.Database.Properties, toMCPValues(view.Database.Properties, view.Values)
+		out.Properties, out.Values = view.Database.Properties, toMCPValues(view.Database.Properties, view.Paper, view.Values, view.Papers)
 	}
 	var blocks []*model.Block
 	refs := map[model.PaperID]*usecase.PaperRef{}
