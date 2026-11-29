@@ -3,9 +3,7 @@ package model
 import (
 	"strings"
 	"time"
-	// The time zone database is embedded so that LoadTimeZone works in
-	// images without one.
-	_ "time/tzdata"
+	_ "time/tzdata" // embedded so that LoadTimeZone works in images without zone files
 
 	"github.com/m-mizutani/goerr/v2"
 )
