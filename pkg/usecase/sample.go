@@ -150,7 +150,111 @@ func (u *UseCases) seedWorkspace(ctx context.Context, ws model.WorkspaceID) (See
 			return res, err
 		}
 	}
+
+	// Comments come last, on the bodies as they are.
+	for _, e := range entries {
+		if e.Comments == "" {
+			continue
+		}
+		paper, ok := created[e.Key]
+		if !ok {
+			return res, goerr.New("a sample paper was not created", goerr.V("key", e.Key))
+		}
+		if err := u.seedComments(ctx, paper, e.Comments); err != nil {
+			return res, err
+		}
+	}
 	return res, nil
+}
+
+// seedComments sends the batches of a sample's comments file (see
+// sample.Comments), naming blocks by their text.
+func (u *UseCases) seedComments(ctx context.Context, paper *model.Paper, file string) error {
+	def, err := sample.ReadComments(file)
+	if err != nil {
+		return err
+	}
+	ids := map[string]string{}
+	for i, batch := range def.Batches {
+		blocks, err := u.repo.ListBlocks(ctx, paper.WorkspaceID, paper.ID)
+		if err != nil {
+			return goerr.Wrap(err, "failed to read a sample's blocks", goerr.V("file", file))
+		}
+		byID := map[model.BlockID]*model.Block{}
+		for _, b := range blocks {
+			byID[b.ID] = b
+		}
+		name := func(v string) (string, error) {
+			switch {
+			case v == "html_page":
+				if page := pageOf(blocks); page != nil {
+					return string(page.ID), nil
+				}
+			case strings.HasPrefix(v, "text:"):
+				var found []model.BlockID
+				for _, b := range blocks {
+					if strings.HasPrefix(model.SearchText(b), strings.TrimPrefix(v, "text:")) {
+						found = append(found, b.ID)
+					}
+				}
+				if len(found) == 1 {
+					return string(found[0]), nil
+				}
+			case strings.HasPrefix(v, "id:"):
+				if id, ok := ids[strings.TrimPrefix(v, "id:")]; ok {
+					return id, nil
+				}
+			default:
+				return v, nil
+			}
+			return "", goerr.New("a sample comment names nothing, or more than one block", goerr.V("file", file), goerr.V("name", v))
+		}
+		ops := make([]Op, 0, len(batch))
+		for j, raw := range batch {
+			var op Op
+			if err := json.Unmarshal(raw, &op); err != nil {
+				return goerr.Wrap(err, "failed to read a sample comment op", goerr.V("file", file), goerr.V("batch", i), goerr.V("index", j))
+			}
+			if op.BlockID != "" {
+				v, err := name(string(op.BlockID))
+				if err != nil {
+					return err
+				}
+				op.BlockID = model.BlockID(v)
+			}
+			if op.After != nil {
+				v, err := name(*op.After)
+				if err != nil {
+					return err
+				}
+				op.After = &v
+			}
+			for _, f := range []*string{&op.ReplyTo, (*string)(&op.CommentID)} {
+				if *f == "" {
+					continue
+				}
+				v, err := name(*f)
+				if err != nil {
+					return err
+				}
+				*f = v
+			}
+			if (op.Kind == OpUpdate || op.Kind == OpDelete) && op.BaseRev == 0 {
+				if b := byID[op.BlockID]; b != nil {
+					op.BaseRev = b.Rev
+				}
+			}
+			ops = append(ops, op)
+		}
+		res, err := u.applyBatch(ctx, nil, systemActor, paper, BatchInput{Ops: ops}, nil)
+		if err != nil {
+			return goerr.Wrap(err, "failed to write sample comments", goerr.V("file", file), goerr.V("batch", i))
+		}
+		for k, v := range res.Refs {
+			ids[k] = v
+		}
+	}
+	return nil
 }
 
 // connectSample writes an HTML sample's database connections: its document

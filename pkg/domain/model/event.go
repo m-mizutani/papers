@@ -21,6 +21,11 @@ const (
 	// database's and the item's feed.
 	EventPropertyValuePut     EventType = "property_value_put"
 	EventPropertyValueDeleted EventType = "property_value_deleted"
+	// EventCommentPut carries a comment's resulting state; screens apply
+	// it only when its UpdatedAt is newer.
+	EventCommentPut EventType = "comment_put"
+	// EventCommentDeleted names a deleted comment in CommentID.
+	EventCommentDeleted EventType = "comment_deleted"
 )
 
 // Event is one entry of a paper's change feed. The feed exists only to
@@ -43,6 +48,9 @@ type Event struct {
 	// property_value_deleted event removed.
 	ItemID     PaperID    `json:"item_id,omitempty"`
 	PropertyID PropertyID `json:"property_id,omitempty"`
+
+	Comment   *Comment  `json:"comment,omitempty"`
+	CommentID CommentID `json:"comment_id,omitempty"`
 }
 
 // EventTTL is how long the store keeps feed entries.

@@ -132,6 +132,17 @@ type Op struct {
 	// Set maps property IDs (or refs) to property values: a string, a list
 	// of element IDs, or null to clear.
 	Set map[string]any `json:"set,omitempty"`
+
+	// Comment ops (comment.go). CommentID names the comment of
+	// update_comment, delete_comment and resolve_comment; ReplyTo the
+	// first comment a reply answers (ID or "ref:<name>"); BlockID the block
+	// of a first comment. Selector names a range in an html_page, html or
+	// svg block.
+	CommentID model.CommentID        `json:"comment_id,omitempty"`
+	ReplyTo   string                 `json:"reply_to,omitempty"`
+	Body      *string                `json:"body,omitempty"`
+	Selector  *model.CommentSelector `json:"selector,omitempty"`
+	Resolved  *bool                  `json:"resolved,omitempty"`
 }
 
 type BatchInput struct {
@@ -195,6 +206,13 @@ type BatchResult struct {
 	// property values it wrote.
 	Items  []*model.Paper         `json:"items,omitempty"`
 	Values []*model.PropertyValue `json:"values,omitempty"`
+	// Comments are the resulting states of comments the batch made or
+	// changed, and DeletedComments the IDs it removed.
+	Comments        []*model.Comment  `json:"comments,omitempty"`
+	DeletedComments []model.CommentID `json:"deleted_comments,omitempty"`
+	// CommentsOnDeletedBlocks counts, per deleted block, the first
+	// comments left on it (blocks without any are left out).
+	CommentsOnDeletedBlocks []DeletedBlockComments `json:"comments_on_deleted_blocks,omitempty"`
 }
 
 type applier struct {
@@ -242,6 +260,9 @@ type applier struct {
 	// batch's inserts create, by op index; idx is the op being applied.
 	children map[int]*stagedChild
 	idx      int
+
+	// comments is what the batch read and wrote of the paper's comments.
+	comments *commentState
 }
 
 // stagedChild is an HTML paper an insert creates: its ID is issued and its
@@ -456,6 +477,9 @@ func (a *applier) insert(op Op) (model.BlockID, error) {
 	if op.Content != nil {
 		content = *op.Content
 	}
+	if t.UsesMarkup() {
+		content = a.mapCommentRefs(content)
+	}
 	if content, err = normalizeContent(t, content); err != nil {
 		return "", err
 	}
@@ -608,7 +632,7 @@ func tableGrid(op Op) ([][]string, error) {
 const cellOrder = "V"
 
 func (a *applier) newCell(table *model.Block, row, col model.LineID, content string) error {
-	content, err := normalizeContent(model.BlockTableCell, content)
+	content, err := normalizeContent(model.BlockTableCell, a.mapCommentRefs(content))
 	if err != nil {
 		return err
 	}
@@ -718,6 +742,9 @@ func (a *applier) update(op Op) error {
 	}
 	if op.Content != nil {
 		b.Content = *op.Content
+	}
+	if b.Type.UsesMarkup() {
+		b.Content = a.mapCommentRefs(b.Content)
 	}
 	if b.Content, err = normalizeContent(b.Type, b.Content); err != nil {
 		return err
@@ -873,7 +900,7 @@ func (a *applier) setIcon(op Op) error {
 // htmlPaperOp reports whether the op works on an HTML paper, whose body is
 // written only with set_html.
 func htmlPaperOp(k OpKind) bool {
-	return k == OpSetTitle || k == OpSetIcon || k == OpSetHTML
+	return k == OpSetTitle || k == OpSetIcon || k == OpSetHTML || k.commentOp()
 }
 
 // opIcon is the icon set_icon carries (required) or a new paper's icon
@@ -1188,6 +1215,14 @@ func (a *applier) apply(op Op) error {
 		return a.moveLine(op, true)
 	case OpMoveCol:
 		return a.moveLine(op, false)
+	case OpInsertComment:
+		return a.insertComment(op)
+	case OpUpdateComment:
+		return a.updateComment(op)
+	case OpDeleteComment:
+		return a.deleteComment(op)
+	case OpResolveComment:
+		return a.resolveComment(op)
 	default:
 		return goerr.Wrap(model.ErrInvalidArgument, "unknown op", goerr.V("op", op.Kind))
 	}
@@ -1203,6 +1238,12 @@ func (a *applier) finish() error {
 		if n > model.MaxBlocksPerPaper {
 			return goerr.Wrap(model.ErrInvalidArgument, "the paper would have too many blocks", goerr.V("max", model.MaxBlocksPerPaper))
 		}
+	}
+	if a.comments == nil {
+		a.comments = newCommentState()
+	}
+	if err := a.finishComments(); err != nil {
+		return err
 	}
 	if len(a.order) > 0 && a.now.Sub(a.paper.UpdatedAt) >= a.u.cfg.PaperTouchInterval {
 		a.paperChanged = true
@@ -1233,6 +1274,9 @@ func (a *applier) finish() error {
 				return err
 			}
 		}
+	}
+	if err := a.commentEvents(ev); err != nil {
+		return err
 	}
 	var papers []*model.Paper
 	if a.paperChanged {
@@ -1323,11 +1367,15 @@ func (u *UseCases) applyBatch(ctx context.Context, p *model.Principal, actor mod
 			touched: map[model.BlockID]*model.Block{}, refs: map[string]string{},
 			others: map[model.PaperID]*model.Paper{}, bytes: map[model.BlockID]int{},
 			result: &BatchResult{}, html: html, children: children,
+			comments: newCommentState(),
 		}
 		if check != nil {
 			if err := check(a); err != nil {
 				return err
 			}
+		}
+		if err := a.prepareComments(in.Ops); err != nil {
+			return err
 		}
 		for i, op := range in.Ops {
 			a.idx = i

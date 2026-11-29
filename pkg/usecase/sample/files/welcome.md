@@ -17,6 +17,7 @@ A paper is an ordered list of **blocks**, with a title and an optional emoji ico
 1. Click a paragraph and type.
 2. Press `/` at the start of an empty block to pick a block type.
 3. Press Save version to keep this state as v1, then open the history to compare.
+4. Select some words and choose Comment to discuss them; the 💬 button above the title lists every comment of the paper.
 
 - [x] Open the sample papers
 - [ ] Create a paper of your own and give it an icon (Add icon above the title)
