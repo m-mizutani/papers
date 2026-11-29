@@ -18,6 +18,7 @@ import (
 
 func (s *Server) routeAPI(r chi.Router) {
 	r.Get("/block-types", s.handleBlockTypes)
+	r.Put("/me", s.handleUpdateMe)
 
 	r.Route("/tokens", func(r chi.Router) {
 		r.Use(sessionOnly)
@@ -672,4 +673,23 @@ func (s *Server) handleAttachment(w http.ResponseWriter, r *http.Request) {
 	h.Set("Cache-Control", "private, max-age=31536000, immutable")
 	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	safe.Copy(r.Context(), w, c.Body)
+}
+
+type updateMeRequest struct {
+	TimeZone string `json:"time_zone"`
+}
+
+// handleUpdateMe changes the caller's own settings (the time zone).
+func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
+	var req updateMeRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(r.Context(), w, err)
+		return
+	}
+	user, err := s.uc.SetTimeZone(r.Context(), principalFrom(r.Context()), req.TimeZone)
+	if err != nil {
+		writeError(r.Context(), w, err)
+		return
+	}
+	writeJSON(r.Context(), w, http.StatusOK, user)
 }

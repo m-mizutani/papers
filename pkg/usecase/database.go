@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -69,6 +70,12 @@ func valueEvents(ws model.WorkspaceID, db, item model.PaperID, prop model.Proper
 
 // sameValue compares two stored property values.
 func sameValue(a, b any) bool {
+	switch x := a.(type) {
+	case float64, bool:
+		return a == b
+	case int64:
+		return float64(x) == b
+	}
 	if as, ok := a.(string); ok {
 		bs, ok := b.(string)
 		return ok && as == bs
@@ -178,9 +185,12 @@ func (w *valueWriter) set(item model.PaperID, prop model.PropertyID, value any, 
 // dbApplier applies a database batch: changes to the property definitions,
 // new items, item order and property values, in one transaction.
 type dbApplier struct {
-	u      *UseCases
-	ctx    context.Context
-	tx     interfaces.Tx
+	u   *UseCases
+	ctx context.Context
+	tx  interfaces.Tx
+	// p is the principal behind the request; nil when papers itself
+	// writes (demo samples).
+	p      *model.Principal
 	db     *model.Paper
 	actor  model.Actor
 	now    time.Time
@@ -196,6 +206,21 @@ type dbApplier struct {
 	// fetched holds the papers the ops name, read in one round trip before
 	// the ops apply (nil for an ID that does not exist).
 	fetched map[model.PaperID]*model.Paper
+	// related are the papers the relation values written by the batch
+	// point to, by item and property (the last value written for each);
+	// finish checks them in one read.
+	related map[relatedKey][]model.PaperID
+	// touched are the items whose values the batch changed.
+	touched map[model.PaperID]bool
+}
+
+// seesPaper reports whether the writer may see q: the principal's rule, or
+// for papers itself, public papers out of the trash.
+func seesPaper(p *model.Principal, q *model.Paper) bool {
+	if p == nil {
+		return !q.IsPrivate() && !q.IsTrashed()
+	}
+	return p.SeesPaper(q)
 }
 
 func (a *dbApplier) resolve(id string) (string, error) {
@@ -613,11 +638,137 @@ func (a *dbApplier) setValues(q *model.Paper, set map[string]any) error {
 		if err != nil {
 			return err
 		}
+		if prop.Type == model.PropertyRelation {
+			// Only the last value written for the property counts: an
+			// earlier op of the batch may name a paper a later one removes.
+			key := relatedKey{item: q.ID, prop: prop.ID}
+			delete(a.related, key)
+			if v != nil {
+				for _, id := range v.([]string) {
+					if _, ours := a.items[model.PaperID(id)]; !ours {
+						a.related[key] = append(a.related[key], model.PaperID(id))
+					}
+				}
+			}
+		}
+		before := a.values.written
 		if err := a.values.set(q.ID, prop.ID, v, cur); err != nil {
 			return err
 		}
+		if a.values.written != before {
+			a.touched[q.ID] = true
+		}
 	}
 	return nil
+}
+
+// relatedKey names one relation value of the batch.
+type relatedKey struct {
+	item model.PaperID
+	prop model.PropertyID
+}
+
+// checkRelated refuses relation values that point to a paper the writer
+// may not see, one in the trash, or one that does not exist, alike, so
+// that the answer tells nothing about papers the writer may not see. It
+// also drops, from the stored relation values of the items the batch
+// writes, the papers that are in the trash or no longer exist. Both read
+// the papers in one batch read.
+func (a *dbApplier) checkRelated() error {
+	relation := map[model.PropertyID]bool{}
+	for _, prop := range a.db.Properties {
+		if prop.Type == model.PropertyRelation {
+			relation[prop.ID] = true
+		}
+	}
+	written := map[model.PaperID]bool{}
+	for _, l := range a.related {
+		for _, id := range l {
+			written[id] = true
+		}
+	}
+	want := maps.Clone(written)
+	for _, cur := range a.current {
+		for prop, v := range cur {
+			if !relation[prop] {
+				continue
+			}
+			l, _ := v.Strings()
+			for _, id := range l {
+				if _, ours := a.items[model.PaperID(id)]; !ours {
+					want[model.PaperID(id)] = true
+				}
+			}
+		}
+	}
+	if len(want) == 0 {
+		return nil
+	}
+	ids := slices.Sorted(maps.Keys(want))
+	got, err := a.tx.GetPapers(ids)
+	if err != nil {
+		return goerr.Wrap(err, "failed to read related papers", goerr.V("count", len(ids)))
+	}
+	live := map[model.PaperID]*model.Paper{}
+	for _, q := range got {
+		if !q.IsTrashed() {
+			live[q.ID] = q
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(written)) {
+		if q := live[id]; q == nil || !seesPaper(a.p, q) {
+			return goerr.Wrap(model.ErrInvalidArgument, "a relation value names a paper "+string(id)+" that is not in the workspace", goerr.V("paper_id", id))
+		}
+	}
+	for _, item := range slices.Sorted(maps.Keys(a.current)) {
+		cur := a.current[item]
+		for _, prop := range slices.Sorted(maps.Keys(cur)) {
+			if !relation[prop] {
+				continue
+			}
+			l, _ := cur[prop].Strings()
+			kept := slices.DeleteFunc(slices.Clone(l), func(id string) bool {
+				_, ours := a.items[model.PaperID(id)]
+				return !ours && live[model.PaperID(id)] == nil
+			})
+			if len(kept) == len(l) {
+				continue
+			}
+			var v any
+			if len(kept) > 0 {
+				v = kept
+			}
+			if err := a.values.set(item, prop, v, cur); err != nil {
+				return err
+			}
+			a.touched[item] = true
+		}
+	}
+	return nil
+}
+
+// touchItems writes the record of each item whose values changed, as the
+// body's writes do (at most once per PaperTouchInterval), so that its
+// UpdatedAt and UpdatedBy follow value changes.
+func (a *dbApplier) touchItems() ([]*model.Event, error) {
+	ids := make([]model.PaperID, 0, len(a.touched))
+	for id := range a.touched {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	var evs []*model.Event
+	for _, id := range ids {
+		q := a.items[id]
+		if q == nil || slices.Contains(a.created, q) || a.now.Sub(q.UpdatedAt) < a.u.cfg.PaperTouchInterval {
+			continue
+		}
+		q.UpdatedBy, q.UpdatedAt = a.actor, a.now
+		if err := a.tx.PutPaper(q); err != nil {
+			return nil, goerr.Wrap(err, "failed to update item", goerr.V("paper_id", q.ID))
+		}
+		evs = append(evs, paperUpdatedEvents(q)...)
+	}
+	return evs, nil
 }
 
 func (a *dbApplier) apply(op Op) error {
@@ -691,7 +842,13 @@ func (a *dbApplier) apply(op Op) error {
 }
 
 func (a *dbApplier) finish() (*BatchResult, error) {
-	var evs []*model.Event
+	if err := a.checkRelated(); err != nil {
+		return nil, err
+	}
+	evs, err := a.touchItems()
+	if err != nil {
+		return nil, err
+	}
 	if a.dbChanged {
 		if err := model.ValidateProperties(a.db.Properties); err != nil {
 			return nil, err
@@ -718,10 +875,11 @@ func (a *dbApplier) finish() (*BatchResult, error) {
 // applyDatabase runs a database batch within the transaction of Apply.
 // applyDatabase applies a database's batch as actor (people, agents, or
 // the system writing the sample papers).
-func (u *UseCases) applyDatabase(ctx context.Context, tx interfaces.Tx, actor model.Actor, db *model.Paper, ops []Op, now time.Time) (*BatchResult, error) {
+func (u *UseCases) applyDatabase(ctx context.Context, tx interfaces.Tx, p *model.Principal, actor model.Actor, db *model.Paper, ops []Op, now time.Time) (*BatchResult, error) {
 	a := &dbApplier{
-		u: u, ctx: ctx, tx: tx, db: db, actor: actor, now: now, refs: map[string]string{},
+		u: u, ctx: ctx, tx: tx, p: p, db: db, actor: actor, now: now, refs: map[string]string{},
 		items: map[model.PaperID]*model.Paper{}, current: map[model.PaperID]map[model.PropertyID]*model.PropertyValue{},
+		related: map[relatedKey][]model.PaperID{}, touched: map[model.PaperID]bool{},
 	}
 	a.values = newValueWriter(tx, db, a.actor, now)
 	if err := a.prefetch(ops); err != nil {

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Navigate, Route, Routes, useLocation, useMatch, useNavigate, useParams } from 'react-router'
 import { ApiError, UNAUTHORIZED, api } from './api/client'
 import { kindOf, rememberKind } from './api/kinds'
-import type { Me, PaperKind, PaperView, Sidebar as SidebarData, Workspace, WorkspaceGroup } from './api/types'
+import type { Me, PaperKind, User, PaperView, Sidebar as SidebarData, Workspace, WorkspaceGroup } from './api/types'
 import { Palette, type Command } from './components/Palette'
 import { Sidebar } from './components/Sidebar'
 import { useTranslation } from './i18n'
@@ -19,6 +19,7 @@ import { ToastProvider, useToast } from './ui/Toast'
 import { MOD_LABEL, modKey } from './utils/keyboard'
 import { loginPath } from './utils/login'
 import { readPref, setLang, writePref } from './utils/prefs'
+import { USER_CHANGED, browserTimeZone, setUserTimeZone } from './utils/timezone'
 
 /** What a page may change in the shell around it. */
 export interface Layout {
@@ -235,6 +236,23 @@ export function App() {
       else setMe(null)
     })
   }, [])
+
+  // A user without a time zone gets the browser's, saved once; later the
+  // settings change it (spec: R16).
+  const unzoned = !!me && !me.user.time_zone
+  useEffect(() => {
+    if (!unzoned) return
+    void api.updateMe({ time_zone: browserTimeZone() }).then((user) => setMe((m) => (m ? { ...m, user } : m)), () => undefined)
+  }, [unzoned])
+  useEffect(() => {
+    const onUser = (e: Event) => {
+      const user = (e as CustomEvent<User>).detail
+      setMe((m) => (m ? { ...m, user } : m))
+    }
+    window.addEventListener(USER_CHANGED, onUser)
+    return () => window.removeEventListener(USER_CHANGED, onUser)
+  }, [])
+  setUserTimeZone(me?.user.time_zone)
 
   // A call that finds the sign-in gone (it expired) goes back to sign-in.
   useEffect(() => {

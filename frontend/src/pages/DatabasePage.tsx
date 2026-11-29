@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { ApiError, api } from '../api/client'
-import { appendRows, applyDatabaseEvent, asPeople, clearValue, initDatabase, moveAfter, nextColor, placeItems, putValue, shownValue, visibleRows, type DatabaseState, type DbRow } from '../api/databaseState'
+import { appendRows, applyDatabaseEvent, asPeople, clearValue, initDatabase, isAuto, moveAfter, nextColor, placeItems, putValue, relationTargets, shownValue, sortable, visibleRows, type DatabaseState, type DbRow } from '../api/databaseState'
 import { LiveConnection } from '../api/live'
-import type { BatchResult, Element, FilterCondition, Me, Op, PaperEvent, PaperView, PersonRef, Property, Sidebar, Value, Workspace } from '../api/types'
+import type { BatchResult, Element, FilterCondition, Me, Op, PaperEvent, PaperRef, PaperView, PersonRef, Property, Sidebar, Value, Workspace } from '../api/types'
 import type { Layout } from '../App'
-import { AddPropertyPopover, Chip, ColumnMenu, DateEditor, ElementPicker, TYPE_ICON, ValueView, type ElementActions } from '../components/PropertyEditors'
+import { AddPropertyPopover, AutoValueView, CheckMark, Chip, ColumnMenu, DateEditor, ElementPicker, PaperChooser, RelationEditor, TYPE_ICON, ValueInput, ValueView, inputText, showsNothing, typedInPlace, type ElementActions } from '../components/PropertyEditors'
 import { ago, tParts, useTranslation, type MsgKey } from '../i18n'
 import { Menu, type MenuItem } from '../ui/Menu'
 import { Modal } from '../ui/Modal'
@@ -17,6 +17,8 @@ import { MOD_LABEL, isEnter } from '../utils/keyboard'
 import { paperIcon } from '../utils/icon'
 import { IconPicker } from '../components/IconPicker'
 import { NO_AUTOFILL } from '../utils/autofill'
+import { parseNumberInput } from '../api/values'
+import { userTimeZone } from '../utils/timezone'
 
 // A database: its items as a table, one column per property. Definitions
 // and the order of items are written through the database's batch, an
@@ -30,15 +32,29 @@ type Cell = { item: string; prop: string; anchor: HTMLElement } | null
 
 const OP_LABEL: Record<FilterCondition['op'], MsgKey> = {
   is: 'opIs', contains: 'opContains', on: 'opOn', before: 'opBefore', after: 'opAfter', between: 'opBetween',
-  starts_with: 'opStartsWith', is_empty: 'opIsEmpty', is_not_empty: 'opIsNotEmpty',
+  starts_with: 'opStartsWith', equals: 'opEquals', at_least: 'opAtLeast', at_most: 'opAtMost', is_empty: 'opIsEmpty', is_not_empty: 'opIsNotEmpty',
 }
+/** The symbol a number condition's chip shows ("Estimate ≥ 3"). */
+const NUMBER_SYMBOL: Partial<Record<FilterCondition['op'], string>> = { equals: '=', at_least: '≥', at_most: '≤' }
 const OPS_OF: Record<Property['type'], [FilterCondition['op'], ...FilterCondition['op'][]]> = {
   select: ['is', 'is_empty', 'is_not_empty'],
   multi_select: ['contains', 'is_empty', 'is_not_empty'],
   person: ['contains', 'is_empty', 'is_not_empty'],
   date: ['on', 'before', 'after', 'is_empty', 'is_not_empty'],
   text: ['starts_with', 'is_empty', 'is_not_empty'],
+  url: ['starts_with', 'is_empty', 'is_not_empty'],
+  number: ['equals', 'at_least', 'at_most', 'is_empty', 'is_not_empty'],
+  checkbox: ['is_not_empty', 'is_empty'],
+  relation: ['contains', 'is_empty', 'is_not_empty'],
+  // papers fills these in, so they are never empty.
+  created_by: ['contains'],
+  updated_by: ['contains'],
+  created_at: ['on', 'before', 'after'],
+  updated_at: ['on', 'before', 'after'],
 }
+/** Types whose conditions compare dates (and take the user's time zone). */
+const dated = (t: Property['type']) => t === 'date' || t === 'created_at' || t === 'updated_at'
+const byPeople = (t: Property['type']) => t === 'person' || t === 'created_by' || t === 'updated_by'
 
 function parseFilter(raw: string | null): FilterCondition[] {
   if (!raw) return []
@@ -52,7 +68,8 @@ function parseFilter(raw: string | null): FilterCondition[] {
 
 /** Whether a condition says enough to be sent. */
 const complete = (c: FilterCondition) =>
-  c.op === 'is_empty' || c.op === 'is_not_empty' || (c.elements?.length ?? 0) > 0 || (c.users?.length ?? 0) > 0 || !!c.date || !!c.text || (!!c.from && !!c.to)
+  c.op === 'is_empty' || c.op === 'is_not_empty' || (c.elements?.length ?? 0) > 0 || (c.users?.length ?? 0) > 0 || (c.papers?.length ?? 0) > 0 ||
+  !!c.date || !!c.text || (!!c.from && !!c.to) || typeof c.number === 'number'
 
 export function DatabasePage({ ws, paperId, me, sidebar, onChanged, layout }: {
   ws: string
@@ -82,7 +99,19 @@ export function DatabasePage({ ws, paperId, me, sidebar, onChanged, layout }: {
   const [conn, setConn] = useState<'connecting' | 'open' | 'closed'>('connecting')
   const [title, setTitle] = useState('')
   const [cell, setCell] = useState<Cell>(null)
-  const [textEdit, setTextEdit] = useState<{ item: string; prop: string; draft: string } | null>(null)
+  const [textEdit, setTextEdit] = useState<{ item: string; prop: string } | null>(null)
+  // The papers relation values point to that the reader may see, by id:
+  // from the pages read and the papers chosen in the relation editor.
+  const [refs, setRefs] = useState<Map<string, PaperRef>>(() => new Map())
+  const addRefs = useCallback((more: Record<string, PaperRef> | PaperRef[] | undefined) => {
+    const list = Array.isArray(more) ? more : Object.values(more ?? {})
+    if (list.length === 0) return
+    setRefs((m) => {
+      const n = new Map(m)
+      for (const r of list) n.set(r.id, r)
+      return n
+    })
+  }, [])
   const [titleEdit, setTitleEdit] = useState<{ item: string; draft: string } | null>(null)
   const [colMenu, setColMenu] = useState<{ prop: string; anchor: HTMLElement } | null>(null)
   const [adding, setAdding] = useState<Anchor | null>(null)
@@ -123,6 +152,7 @@ export function DatabasePage({ ws, paperId, me, sidebar, onChanged, layout }: {
       const page = await api.items(ws, paperId, { ...queryRef.current, limit: PAGE })
       if (seq !== loadSeq.current) return
       put(appendRows(initDatabase(stateRef.current?.db ?? v.paper), page.items))
+      addRefs(page.papers)
       setNext(page.next_cursor)
     } catch (e) {
       if (seq !== loadSeq.current) return
@@ -131,7 +161,7 @@ export function DatabasePage({ ws, paperId, me, sidebar, onChanged, layout }: {
     } finally {
       if (seq === loadSeq.current) setLoading(false)
     }
-  }, [ws, paperId, put, toast, t])
+  }, [ws, paperId, put, toast, t, addRefs])
 
   const more = useCallback(async () => {
     const after = nextRef.current
@@ -143,13 +173,14 @@ export function DatabasePage({ ws, paperId, me, sidebar, onChanged, layout }: {
       const s = stateRef.current
       if (seq !== loadSeq.current || !s) return
       put(appendRows(s, page.items))
+      addRefs(page.papers)
       setNext(page.next_cursor)
     } catch (e) {
       toast(t('error', { message: e instanceof Error ? e.message : String(e) }))
     } finally {
       reading.current = false
     }
-  }, [ws, paperId, put, toast, t])
+  }, [ws, paperId, put, toast, t, addRefs])
 
   useEffect(() => {
     if (condNext === null) return
@@ -332,7 +363,7 @@ export function DatabasePage({ ws, paperId, me, sidebar, onChanged, layout }: {
       items.push({ label: `${name} · ${t('descending')}`, icon: sort === `${key}:desc` ? '✓' : '', onSelect: () => setQuery(`${key}:desc`, filter) })
     }
     add('title', t('colName'))
-    for (const p of props) if (p.type !== 'multi_select' && p.type !== 'person') add(p.id, p.name)
+    for (const p of props) if (sortable(p.type)) add(p.id, p.name)
     items.push('-')
     items.push({ label: t('sortCreatedNewest'), icon: sort === 'created:desc' ? '✓' : '', onSelect: () => setQuery('created:desc', filter) })
     items.push({ label: t('sortUpdatedNewest'), icon: sort === 'updated:desc' ? '✓' : '', onSelect: () => setQuery('updated:desc', filter) })
@@ -354,13 +385,43 @@ export function DatabasePage({ ws, paperId, me, sidebar, onChanged, layout }: {
   const condText = (c: FilterCondition): string => {
     const p = propOf(c.property)
     if (!p) return '?'
+    if (p.type === 'checkbox') return `${p.name}: ${c.op === 'is_not_empty' ? t('checked') : t('unchecked')}`
     if (c.op === 'is_empty' || c.op === 'is_not_empty') return `${p.name} ${t(OP_LABEL[c.op])}`
+    if (NUMBER_SYMBOL[c.op]) return `${p.name} ${NUMBER_SYMBOL[c.op]} ${c.number ?? ''}`
+    if (c.papers) return `${p.name}: ${c.papers.map((id) => refs.get(id)?.title ?? '…').join(', ')}`
     if (c.users) return `${p.name}: ${c.users.map((id) => `@${userNames.get(id) ?? '…'}`).join(', ')}`
     if (c.elements) return `${p.name}: ${(p.elements ?? []).filter((e) => c.elements?.includes(e.id)).map((e) => e.value).join(', ')}`
     return `${p.name} ${t(OP_LABEL[c.op])} ${c.date ?? c.text ?? ''}`
   }
 
   // ---- rendering ----
+
+  // Relation values that arrive through the feed may name papers this
+  // page has not read yet: read the item's view, which describes the ones
+  // the reader may see, once per paper (the others stay unknown, so an
+  // edit never writes back a value built without them unnoticed).
+  const askedRefs = useRef(new Set<string>())
+  useEffect(() => {
+    if (!state) return
+    const relations = state.db.properties?.filter((p) => p.type === 'relation') ?? []
+    if (relations.length === 0) return
+    const items = new Set<string>()
+    for (const row of state.rows.values()) {
+      for (const p of relations) {
+        const v = row.values.get(p.id)?.value
+        if (!Array.isArray(v)) continue
+        for (const id of v as unknown[]) {
+          if (typeof id === 'string' && !refs.has(id) && !askedRefs.current.has(id)) {
+            askedRefs.current.add(id)
+            items.add(row.item.id)
+          }
+        }
+      }
+    }
+    for (const item of [...items].slice(0, 20)) {
+      void api.getPaper(ws, item).then((v) => addRefs(v.papers), () => undefined)
+    }
+  }, [state, refs, ws, addRefs])
 
   if (fatal && !state) {
     return (
@@ -376,6 +437,7 @@ export function DatabasePage({ ws, paperId, me, sidebar, onChanged, layout }: {
 
   const db = state?.db
   const rows = state ? visibleRows(state) : []
+
   const canEdit = !!db && !db.deleted_at && !db.job_id
   const favorite = !!sidebar?.favorites.some((f) => f.id === paperId)
   const syncState = conn !== 'open' ? 'off' : sending > 0 ? 'busy' : ''
@@ -387,8 +449,9 @@ export function DatabasePage({ ws, paperId, me, sidebar, onChanged, layout }: {
   const condProp = condOpen ? propOf(condOpen.property) : undefined
 
   const openCell = (row: DbRow, p: Property, target: HTMLElement) => {
-    if (!canEdit) return
-    if (p.type === 'text') setTextEdit({ item: row.item.id, prop: p.id, draft: (shownValue(p, row.values.get(p.id)) as string | undefined) ?? '' })
+    if (!canEdit || isAuto(p.type)) return
+    if (typedInPlace(p.type)) setTextEdit({ item: row.item.id, prop: p.id })
+    else if (p.type === 'checkbox') setValue(row.item.id, p.id, shownValue(p, row.values.get(p.id)) === true ? null : true)
     else setCell({ item: row.item.id, prop: p.id, anchor: target })
   }
 
@@ -533,19 +596,33 @@ export function DatabasePage({ ws, paperId, me, sidebar, onChanged, layout }: {
                           {props.map((p) => {
                             const v = shownValue(p, row.values.get(p.id))
                             const editingText = textEdit?.item === row.item.id && textEdit.prop === p.id
+                            const label = `${row.item.title || t('untitled')} · ${p.name}`
+                            const nothing = showsNothing(p, v, refs)
+                            const cls = [cell?.item === row.item.id && cell.prop === p.id ? 'sel' : '', p.type === 'number' ? 'numc' : ''].filter(Boolean).join(' ')
                             return (
-                              <td key={p.id} className={cell?.item === row.item.id && cell.prop === p.id ? 'sel' : ''}>
+                              <td key={p.id} className={cls}>
                                 {editingText ? (
-                                  <input {...NO_AUTOFILL} className="cell-edit" autoFocus value={textEdit.draft} aria-label={p.name}
-                                    onChange={(e) => setTextEdit({ ...textEdit, draft: e.target.value.replace(/\n/g, '') })}
-                                    onBlur={() => { setValue(row.item.id, p.id, textEdit.draft.trim() === '' ? null : textEdit.draft); setTextEdit(null) }}
-                                    onKeyDown={(e) => {
-                                      if (isEnter(e)) { e.preventDefault(); e.currentTarget.blur() }
-                                      if (e.key === 'Escape') setTextEdit(null)
-                                    }} />
+                                  <ValueInput prop={p} initial={inputText(p, v)} className="cell-edit"
+                                    onCommit={(nv) => { setValue(row.item.id, p.id, nv); setTextEdit(null) }}
+                                    onCancel={() => setTextEdit(null)} />
+                                ) : isAuto(p.type) ? (
+                                  <div className="cellbtn ro" aria-label={label}><AutoValueView prop={p} item={row.item} /></div>
+                                ) : p.type === 'checkbox' ? (
+                                  <button type="button" className="cellbtn" role="checkbox" aria-checked={v === true} aria-label={label} disabled={!canEdit} onClick={(e) => openCell(row, p, e.currentTarget)}>
+                                    <CheckMark on={v === true} />
+                                  </button>
+                                ) : (p.type === 'url' || p.type === 'relation') && !nothing ? (
+                                  <div className="cellbtn" role="button" tabIndex={canEdit ? 0 : -1} aria-label={label} aria-disabled={!canEdit || undefined}
+                                    onClick={(e) => { if (p.type === 'relation') openCell(row, p, e.currentTarget) }}
+                                    onKeyDown={(e) => { if (isEnter(e)) { e.preventDefault(); openCell(row, p, e.currentTarget) } }}>
+                                    <ValueView ws={ws} prop={p} value={v} papers={refs} />
+                                    {p.type === 'url' && canEdit && (
+                                      <button type="button" className="celledit" onClick={(e) => { e.stopPropagation(); openCell(row, p, e.currentTarget) }}>{t('editLink')}</button>
+                                    )}
+                                  </div>
                                 ) : (
-                                  <button type="button" className="cellbtn" aria-label={`${row.item.title || t('untitled')} · ${p.name}`} disabled={!canEdit} onClick={(e) => openCell(row, p, e.currentTarget)}>
-                                    {v === undefined ? <span className="nil">―</span> : <ValueView prop={p} value={v} />}
+                                  <button type="button" className="cellbtn" aria-label={label} disabled={!canEdit} onClick={(e) => openCell(row, p, e.currentTarget)}>
+                                    {nothing ? <span className="nil">―</span> : <ValueView ws={ws} prop={p} value={v} papers={refs} />}
                                   </button>
                                 )}
                               </td>
@@ -592,8 +669,10 @@ export function DatabasePage({ ws, paperId, me, sidebar, onChanged, layout }: {
         }} />
       )}
       {adding && (
-        <AddPropertyPopover anchor={adding} names={names} onClose={() => setAdding(null)}
-          onAdd={(name, type) => void send([{ op: 'add_property', name, property_type: type }])} />
+        <AddPropertyPopover anchor={adding} names={names} props={props} onClose={() => setAdding(null)}
+          onAdd={(name, type) => void send([{ op: 'add_property', name, property_type: type }])}
+          onShowAuto={(name, type) => void send([{ op: 'add_property', name, property_type: type }])}
+          onHideAuto={(p) => void send([{ op: 'delete_property', property: p.id }])} />
       )}
       {colMenu && editingProp && (
         <ColumnMenu prop={editingProp} anchor={colMenu.anchor} names={names}
@@ -607,6 +686,7 @@ export function DatabasePage({ ws, paperId, me, sidebar, onChanged, layout }: {
             void send([{ op: 'move_property', property: editingProp.id, after: at === 0 ? '' : moved[at - 1] }])
           }}
           onDelete={() => setConfirmDelete(editingProp)}
+          onHide={() => void send([{ op: 'delete_property', property: editingProp.id }])}
           onClose={() => setColMenu(null)} />
       )}
       {confirmDelete && (
@@ -627,8 +707,13 @@ export function DatabasePage({ ws, paperId, me, sidebar, onChanged, layout }: {
         <DateEditor value={shownValue(cellProp, cellRow.values.get(cellProp.id)) as string | undefined} anchor={cell.anchor}
           onChange={(v) => setValue(cellRow.item.id, cellProp.id, v)} onClose={() => setCell(null)} />
       )}
+      {cell && cellRow && cellProp?.type === 'relation' && (
+        <RelationEditor ws={ws} label={cellProp.name} chosen={relationTargets(shownValue(cellProp, cellRow.values.get(cellProp.id)), refs)} anchor={cell.anchor}
+          onChange={(next) => { addRefs(next); setValue(cellRow.item.id, cellProp.id, next.length ? next.map((r) => r.id) : null) }}
+          onClose={() => setCell(null)} />
+      )}
       {cond && condOpen && condProp && (
-        <ConditionEditor ws={ws} names={userNames} onPeople={rememberNames} prop={condProp} cond={condOpen} anchor={cond.anchor}
+        <ConditionEditor ws={ws} names={userNames} onPeople={rememberNames} refs={refs} onPapers={addRefs} prop={condProp} cond={condOpen} anchor={cond.anchor}
           onChange={(c) => setQuery(sort, filter.map((x, j) => (j === cond.index ? c : x)))}
           onRemove={() => { setQuery(sort, filter.filter((_, j) => j !== cond.index)); setCond(null) }}
           onClose={() => setCond(null)} />
@@ -638,10 +723,12 @@ export function DatabasePage({ ws, paperId, me, sidebar, onChanged, layout }: {
 }
 
 /** Edits one filter condition: its operator and what it compares with. */
-function ConditionEditor({ ws, names, onPeople, prop, cond, anchor, onChange, onRemove, onClose }: {
+function ConditionEditor({ ws, names, onPeople, refs, onPapers, prop, cond, anchor, onChange, onRemove, onClose }: {
   ws: string
   names: Map<string, string>
   onPeople: (people: PersonRef[]) => void
+  refs: Map<string, PaperRef>
+  onPapers: (papers: PaperRef[]) => void
   prop: Property
   cond: FilterCondition
   anchor: Anchor
@@ -650,15 +737,19 @@ function ConditionEditor({ ws, names, onPeople, prop, cond, anchor, onChange, on
   onClose: () => void
 }) {
   const { t } = useTranslation()
-  const [text, setText] = useState(cond.text ?? cond.date ?? '')
+  const [text, setText] = useState(cond.text ?? cond.date ?? (typeof cond.number === 'number' ? String(cond.number) : ''))
+  const [bad, setBad] = useState(false)
   const ops = OPS_OF[prop.type]
   const needs = cond.op !== 'is_empty' && cond.op !== 'is_not_empty'
+  const numeric = prop.type === 'number'
   const setOp = (op: FilterCondition['op']) => {
     const base: FilterCondition = { property: prop.id, op }
-    if (prop.type === 'person' && op === 'contains') base.users = cond.users ?? []
+    if (byPeople(prop.type) && op === 'contains') base.users = cond.users ?? []
+    else if (prop.type === 'relation' && op === 'contains') base.papers = cond.papers ?? []
     else if (op === 'is' || op === 'contains') base.elements = cond.elements ?? []
     else if (op === 'starts_with') base.text = cond.text
-    else if (op !== 'is_empty' && op !== 'is_not_empty') base.date = cond.date
+    else if (numeric && op !== 'is_empty' && op !== 'is_not_empty') base.number = cond.number
+    else if (op !== 'is_empty' && op !== 'is_not_empty') { base.date = cond.date; base.tz = userTimeZone() }
     onChange(base)
   }
   const toggle = (el: Element) => {
@@ -668,33 +759,49 @@ function ConditionEditor({ ws, names, onPeople, prop, cond, anchor, onChange, on
   }
   const commitText = () => {
     const v = text.trim()
-    if (prop.type === 'date') onChange({ ...cond, date: /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : undefined })
-    else onChange({ ...cond, text: v || undefined })
+    if (dated(prop.type)) {
+      const ok = /^\d{4}-\d{2}-\d{2}$/.test(v)
+      setBad(v !== '' && !ok)
+      onChange({ ...cond, date: ok ? v : undefined, tz: userTimeZone() })
+    } else if (numeric) {
+      const n = parseNumberInput(v)
+      setBad(v !== '' && n === undefined)
+      onChange({ ...cond, number: n })
+    } else onChange({ ...cond, text: v || undefined })
+  }
+  const opLabel = (op: FilterCondition['op']) => {
+    if (prop.type === 'checkbox') return op === 'is_not_empty' ? t('checked') : t('unchecked')
+    return op === 'is' || op === 'contains' ? t('anyOf') : t(OP_LABEL[op])
   }
   return (
     <Popover anchor={anchor} onClose={onClose} className="dbpop" label={prop.name}>
       <div className="hd">{prop.name}</div>
       <select className="inp" value={cond.op} aria-label={t('filterItems')} onChange={(e) => setOp(e.target.value as FilterCondition['op'])}>
-        {ops.map((op) => <option key={op} value={op}>{op === 'is' || op === 'contains' ? t('anyOf') : t(OP_LABEL[op])}</option>)}
+        {ops.map((op) => <option key={op} value={op}>{opLabel(op)}</option>)}
       </select>
-      {needs && prop.type === 'person' && (
+      {needs && byPeople(prop.type) && (
         <PeopleChooser ws={ws} max={10} chosen={(cond.users ?? []).map((id) => ({ user_id: id, name: names.get(id) ?? '…' }))}
           onChange={(next) => { onPeople(next); onChange({ ...cond, users: next.map((p) => p.user_id) }) }} />
       )}
-      {needs && prop.type !== 'person' && (cond.op === 'is' || cond.op === 'contains') && (prop.elements ?? []).map((el) => (
+      {needs && prop.type === 'relation' && (
+        <PaperChooser ws={ws} max={10} chosen={(cond.papers ?? []).map((id) => refs.get(id) ?? ({ id, workspace_id: ws, title: '…' } as PaperRef))}
+          onChange={(next) => { onPapers(next); onChange({ ...cond, papers: next.map((p) => p.id) }) }} />
+      )}
+      {needs && prop.elements && (cond.op === 'is' || cond.op === 'contains') && prop.elements.map((el) => (
         <label key={el.id} className="opt">
           <input type="checkbox" checked={(cond.elements ?? []).includes(el.id)} onChange={() => toggle(el)} />
           <Chip el={el} />
         </label>
       ))}
       {needs && cond.op !== 'is' && cond.op !== 'contains' && (
-        <input {...NO_AUTOFILL} className="inp" autoFocus value={text} placeholder={prop.type === 'date' ? 'YYYY-MM-DD' : prop.name} aria-label={prop.name}
-          onChange={(e) => setText(e.target.value)} onBlur={commitText}
+        <input {...NO_AUTOFILL} className={`inp${bad ? ' bad' : ''}`} autoFocus value={text} placeholder={dated(prop.type) ? 'YYYY-MM-DD' : prop.name} aria-label={prop.name}
+          aria-invalid={bad || undefined} inputMode={numeric ? 'decimal' : undefined}
+          onChange={(e) => { setText(e.target.value); setBad(false) }} onBlur={commitText}
           onKeyDown={(e) => { if (isEnter(e)) { e.preventDefault(); commitText() } }} />
       )}
+      {bad && <p className="err">{numeric ? t('enterNumber') : t('enterDate')}</p>}
       <div className="msep" />
       <button type="button" className="opt" onClick={onRemove}>✕ {t('removeCondition')}</button>
     </Popover>
   )
 }
-

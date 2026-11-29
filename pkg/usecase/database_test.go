@@ -610,7 +610,6 @@ func TestInvalidQueries(t *testing.T) {
 		{Sort: usecase.ItemSortSpec{Property: model.PropertyID(tags)}},
 		{Filter: []usecase.FilterCondition{{Property: ex.due, Op: usecase.FilterStartsWith, Text: "2026"}}},
 		{Filter: slices.Repeat([]usecase.FilterCondition{{Property: ex.due, Op: usecase.FilterIsEmpty}}, 6)},
-		{Sort: usecase.ItemSortSpec{Field: model.ItemSortCreated}},
 		{After: "garbage"},
 	}
 	for _, in := range bad {
@@ -684,14 +683,18 @@ func TestDatabaseWrites(t *testing.T) {
 	gt.A(t, res.Values).Length(0)
 	gt.A(t, res.Items).Length(0)
 
-	// T45: a value write touches neither the item nor the database record
+	// T45: a value write leaves the database record alone; it touches the
+	// item (updated_at and updated_by), at most once per PaperTouchInterval
 	before := e.paper(t, wsA, ex.db.ID)
-	item := e.paper(t, wsA, ex.invite)
 	e.clock.Advance(time.Hour)
 	res = e.apply(t, alice, wsA, ex.db.ID, usecase.Op{Kind: usecase.OpSetValues, Item: string(ex.invite), Set: map[string]any{string(ex.status): string(ex.review)}})
 	gt.A(t, res.Values).Length(1)
 	gt.Equal(t, e.paper(t, wsA, ex.db.ID).UpdatedAt, before.UpdatedAt)
-	gt.Equal(t, e.paper(t, wsA, ex.invite).UpdatedAt, item.UpdatedAt)
+	touched := e.paper(t, wsA, ex.invite)
+	gt.Equal(t, touched.UpdatedAt, e.clock.Now())
+	e.clock.Advance(time.Second)
+	e.apply(t, alice, wsA, ex.db.ID, usecase.Op{Kind: usecase.OpSetValues, Item: string(ex.invite), Set: map[string]any{string(ex.status): string(ex.doing)}})
+	gt.Equal(t, e.paper(t, wsA, ex.invite).UpdatedAt, touched.UpdatedAt)
 }
 
 func TestItemsPageReads(t *testing.T) {

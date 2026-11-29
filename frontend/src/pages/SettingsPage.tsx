@@ -7,6 +7,7 @@ import { useToast } from '../ui/Toast'
 import { MOD_LABEL } from '../utils/keyboard'
 import { setLang, setTheme, storedTheme, type Theme } from '../utils/prefs'
 import { NO_AUTOFILL } from '../utils/autofill'
+import { announceUser, timeZones, userTimeZone } from '../utils/timezone'
 
 /** The Claude Code command that adds papers; Claude Code signs in through OAuth, so no token goes in it. */
 export function mcpConfig(mcpBaseURL: string): string {
@@ -98,6 +99,16 @@ export function SettingsPage({ me, layoutTop }: { me: Me; layoutTop: React.React
   const [creating, setCreating] = useState(false)
   const [secret, setSecret] = useState<string>()
   const [theme, setThemeState] = useState<Theme>(storedTheme)
+  const [zone, setZone] = useState(() => me.user.time_zone || userTimeZone())
+  useEffect(() => { if (me.user.time_zone) setZone(me.user.time_zone) }, [me.user.time_zone])
+  const changeZone = (next: string) => {
+    const was = zone
+    setZone(next)
+    api.updateMe({ time_zone: next }).then(announceUser, (e: unknown) => {
+      setZone(was)
+      toast(t('error', { message: e instanceof Error ? e.message : String(e) }))
+    })
+  }
   const reload = () => void api.listTokens().then(setTokens).catch(() => setTokens([]))
   useEffect(reload, [])
   const command = mcpConfig(me.mcp_base_url || window.location.origin)
@@ -149,6 +160,13 @@ export function SettingsPage({ me, layoutTop }: { me: Me; layoutTop: React.React
                 <button type="button" className={lang === 'ja' ? 'on' : ''} aria-pressed={lang === 'ja'} onClick={() => setLang('ja')}>日本語</button>
                 <button type="button" className={lang === 'en' ? 'on' : ''} aria-pressed={lang === 'en'} onClick={() => setLang('en')}>English</button>
               </div>
+            </div>
+            <div className="field">
+              <label className="flabel" htmlFor="tz">{t('timeZone')}</label>
+              <select id="tz" className="inp tzsel" value={zone} onChange={(e) => changeZone(e.target.value)}>
+                {timeZones(zone).map((z) => <option key={z} value={z}>{z}</option>)}
+              </select>
+              <p className="muted fhint">{t('timeZoneHint')}</p>
             </div>
             <div className="field"><span className="flabel">{t('shortcuts')}</span><ShortcutList /></div>
           </>

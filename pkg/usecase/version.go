@@ -159,6 +159,9 @@ type VersionView struct {
 	// Values are an item's property values in the version, as they show
 	// under the current definitions.
 	Values []*model.PropertyValue `json:"values,omitempty"`
+	// Papers describes the papers the version's relation values point to
+	// that the caller may see; the values name no others.
+	Papers map[model.PaperID]*PaperRef `json:"papers,omitempty"`
 }
 
 // What restoring a version does with one of its child papers.
@@ -304,6 +307,20 @@ func (u *UseCases) GetVersion(ctx context.Context, p *model.Principal, ws model.
 				}
 			}
 		}
+		// Relation values show only the papers the caller may see now, as
+		// the current values do.
+		r := &itemsReader{u: u, ctx: ctx, p: p, db: db}
+		vals := map[model.PaperID][]*model.PropertyValue{id: out.Values}
+		targets, err := r.related(vals)
+		if err != nil {
+			return nil, err
+		}
+		out.Values = vals[id]
+		if out.Values == nil {
+			out.Values = []*model.PropertyValue{}
+		}
+		r.addRefs(out.Values, targets)
+		out.Papers = r.papers
 	}
 	return out, nil
 }

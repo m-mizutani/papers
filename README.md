@@ -33,7 +33,7 @@ papers looks like the block editors you know: a sidebar of nested pages and a bo
 
 - **Databases**: a paper whose body is a table of items, with text, date, select, multi-select and person properties, sorting and filters. Each item is a paper of its own.
 
-  ![The "Product roadmap" database with Status, Due and Area columns](docs/images/readme-database.png)
+  ![The "Product roadmap" database with Status, Due (a date, a period and a time) and Area columns](docs/images/readme-database.png)
 
 - **Versions**: save the current state as v1, v2, …, compare any two states and restore one.
 - **Search** across the titles and blocks of a workspace.

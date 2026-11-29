@@ -1,6 +1,6 @@
 import type {
   ApiToken, Attachment, BatchResult, BlocksPage, Conflict, Diff, FilterCondition, Forward, ItemsPage, Me, OAuthRequest, OAuthRequestInfo, Op, Paper, PaperListItem, PaperListQuery, PaperRef,
-  PaperStatusInfo, PaperView, SearchHit, Sidebar, TrashItem, UserSummary, VersionSummary, VersionView, Visibility, Workspace, WorkspaceGroup,
+  PaperStatusInfo, PaperView, SearchHit, Sidebar, TrashItem, User, UserSummary, VersionSummary, VersionView, Visibility, Workspace, WorkspaceGroup,
 } from './types'
 
 export class ApiError extends Error {
@@ -65,6 +65,8 @@ export const paperPath = (ws: string, paper: string) => `${wsPath(ws)}/papers/${
 
 export const api = {
   me: () => request<Me>('GET', '/api/auth/me'),
+  /** Changes the caller's own settings; answers the updated user. */
+  updateMe: (input: { time_zone: string }) => request<User>('PUT', '/api/v1/me', input),
   logout: () => request<void>('POST', '/api/auth/logout'),
 
   listWorkspaces: () => request<{ workspaces: Workspace[]; groups: WorkspaceGroup[] }>('GET', '/api/v1/workspaces'),

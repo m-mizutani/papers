@@ -279,6 +279,7 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
       if (version !== undefined) {
         const vv = await api.version(ws, paperId, version)
         setItemValues({ values: new Map((vv.values ?? []).map((x) => [x.property_id, x])), cleared: new Map() })
+        setView({ ...v, papers: { ...(v.papers ?? {}), ...(vv.papers ?? {}) } })
         setState(initState(vv.paper, vv.blocks))
         setShown(vv.version)
         setShownKids(vv.children ?? [])
@@ -1794,7 +1795,7 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
                     else void insertShown({ op: 'insert', type: 'paragraph', content: '', after: '' })
                   }} />
                 {paper.database_id && view?.database && (
-                  <PropertyPanel ws={ws} item={paperId} database={view.database.id} properties={itemProps} values={itemValues.values}
+                  <PropertyPanel ws={ws} item={paperId} paper={paper} database={view.database.id} properties={itemProps} values={itemValues.values} papers={view.papers}
                     readOnly={readOnlyVersion || !canEdit || !!paper.archived_at}
                     onProperties={setItemProps}
                     onValues={(put, cleared) => setItemValues((iv) => {
