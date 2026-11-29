@@ -39,6 +39,7 @@ import { keyBetween } from '../utils/order'
 import type { Layout } from '../App'
 import { NO_AUTOFILL } from '../utils/autofill'
 import { useAutoHeight } from '../utils/autoHeight'
+import { useDocumentTitle } from '../utils/documentTitle'
 
 const RECENT_MS = 1400
 const PRESENCE_REFRESH_MS = 30000
@@ -1349,6 +1350,8 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
   const canEdit = !readOnlyVersion && !!paper && !paper.deleted_at && !paper.job_id
   const owner = paper?.created_by.user_id === me.user.id
   const isHome = !!view?.is_home
+  // The browser tab shows the title as the page shows it, untitled included.
+  useDocumentTitle(paper ? title.trim() || t('untitled') : undefined)
   // An item is in its database: in the tree (its breadcrumbs go through
   // the database), but it is never moved, unfiled or made private.
   const item = !!paper?.database_id
