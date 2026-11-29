@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { DatabaseLink } from '../api/types'
+import { useTranslation } from '../i18n'
+import { COMMENT_SCRIPT, selectorOf, useFrameComments, type FrameComments, type FrameSelection } from './frameComment'
 import { DB_SCRIPT, useFrameDatabase } from './frameDatabase'
 
 // Renders AI-authored HTML or SVG in a sandboxed iframe. The frame has
@@ -32,17 +34,31 @@ export function withSandboxCSP(doc: string): string {
   return withHead(doc, false, false)
 }
 
+/** The "Comment" button over a selection in a frame (S11). */
+export function FrameCommentButton({ selection, onComment }: { selection: FrameSelection; onComment: () => void }) {
+  const { t } = useTranslation()
+  const r = selection.rect
+  return (
+    <div className="pop fmtpop cfloat" style={{ left: `${Math.max(0, r.x)}px`, top: `${r.y + r.h + 6}px` }}>
+      <div className="fmt" role="toolbar" aria-label={t('comments')}>
+        <button type="button" className="fmt-cmt" onMouseDown={(e) => e.preventDefault()} onClick={onComment}><span aria-hidden>💬</span> {t('comment')}</button>
+      </div>
+    </div>
+  )
+}
+
 /**
  * Puts, right after the doctype and before everything the document has, the
  * policy that keeps it from loading from other hosts (unless external) and
- * the script that defines papers.db (when db), so nothing of the document
- * runs or loads first. A policy can only be tightened later, and papers
- * cannot be redefined.
+ * the script that defines papers.db (when db) and the one that finds
+ * comments' ranges (when comment), so nothing of the document runs or loads
+ * first. A policy can only be tightened later, and papers cannot be
+ * redefined.
  */
-export function withHead(doc: string, external: boolean, db: boolean): string {
-  if (external && !db) return doc
+export function withHead(doc: string, external: boolean, db: boolean, comment = false): string {
+  if (external && !db && !comment) return doc
   const csp = external ? '' : `<meta http-equiv="Content-Security-Policy" content="${SANDBOX_CSP}">`
-  return `<!doctype html>${csp}${db ? DB_SCRIPT : ''}${doc.replace(DOCTYPE, '')}`
+  return `<!doctype html>${csp}${db ? DB_SCRIPT : ''}${comment ? COMMENT_SCRIPT : ''}${doc.replace(DOCTYPE, '')}`
 }
 
 const FIELD_NAME = /^[a-z][a-z0-9_]{0,31}$/
@@ -57,8 +73,8 @@ function fieldScript(fields: Record<string, string>, editable: boolean): string 
   return `<style>[data-field][contenteditable]{border-radius:4px;cursor:text;outline:none}[data-field][contenteditable]:hover{box-shadow:0 0 0 1px rgba(44,87,214,.5)}[data-field][contenteditable]:focus{box-shadow:0 0 0 2px #2c57d6}</style><script>(function(){var F=${json};document.querySelectorAll('[data-field]').forEach(function(el){var k=el.getAttribute('data-field');if(!Object.prototype.hasOwnProperty.call(F,k))return;el.textContent=F[k];${edit}})})()</script>`
 }
 
-export function buildSrcDoc(kind: 'html' | 'svg', content: string, fields: Record<string, string> = {}, editable = false, external = true, db = false): string {
-  return withHead(frameDoc(kind, content, SIZE_SCRIPT + fieldScript(fields, editable)), external, db)
+export function buildSrcDoc(kind: 'html' | 'svg', content: string, fields: Record<string, string> = {}, editable = false, external = true, db = false, comment = false): string {
+  return withHead(frameDoc(kind, content, SIZE_SCRIPT + fieldScript(fields, editable)), external, db, comment)
 }
 
 function frameDoc(kind: 'html' | 'svg', content: string, extra: string): string {
@@ -95,7 +111,7 @@ export function acceptField(data: unknown, fields: Record<string, string> | unde
   return { name: d.k, value: d.v }
 }
 
-export function RichFrame({ kind, content, height, title, fields, onField, external = true, ws = '', databases, connect = false }: {
+export function RichFrame({ kind, content, height, title, fields, onField, external = true, ws = '', databases, connect = false, comments }: {
   kind: 'html' | 'svg'
   content: string
   height?: number
@@ -110,13 +126,17 @@ export function RichFrame({ kind, content, height, title, fields, onField, exter
   databases?: DatabaseLink[]
   /** Whether to run the HTML's database calls; false answers them with unavailable. */
   connect?: boolean
+  /** Comments on the shown text (none in a version). */
+  comments?: FrameComments
 }) {
   const ref = useRef<HTMLIFrameElement>(null)
   const [auto, setAuto] = useState(160)
   const editable = !!onField
   const db = kind === 'html' && !!databases && databases.length > 0
-  const srcDoc = useMemo(() => buildSrcDoc(kind, content, fields, editable, external, db), [kind, content, fields, editable, external, db])
+  const commented = !!comments
+  const srcDoc = useMemo(() => buildSrcDoc(kind, content, fields, editable, external, db, commented), [kind, content, fields, editable, external, db, commented])
   useFrameDatabase(ref, ws, db ? databases : undefined, connect, srcDoc)
+  const { selection, clear } = useFrameComments(ref, comments)
   const fieldsRef = useRef(fields)
   fieldsRef.current = fields
   const onFieldRef = useRef(onField)
@@ -139,15 +159,18 @@ export function RichFrame({ kind, content, height, title, fields, onField, exter
   }, [])
 
   return (
-    <iframe
-      // A new document (or connection) is a new frame, so its first load is its own.
-      key={db ? `${srcDoc.length}:${hash(srcDoc)}:${connect}:${JSON.stringify(databases)}` : undefined}
-      ref={ref}
-      title={title}
-      sandbox="allow-scripts"
-      referrerPolicy="no-referrer"
-      srcDoc={srcDoc}
-      style={{ height: `${height && height > 0 ? height : auto}px` }}
-    />
+    <>
+      <iframe
+        // A new document (or connection) is a new frame, so its first load is its own.
+        key={db ? `${srcDoc.length}:${hash(srcDoc)}:${connect}:${JSON.stringify(databases)}` : undefined}
+        ref={ref}
+        title={title}
+        sandbox="allow-scripts"
+        referrerPolicy="no-referrer"
+        srcDoc={srcDoc}
+        style={{ height: `${height && height > 0 ? height : auto}px` }}
+      />
+      {selection && comments?.canWrite && <FrameCommentButton selection={selection} onComment={() => { clear(); comments.onComment(selectorOf(selection)) }} />}
+    </>
   )
 }

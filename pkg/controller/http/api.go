@@ -51,6 +51,7 @@ func (s *Server) routeAPI(r chi.Router) {
 			r.Get("/items", s.handleListItems)
 			r.Post("/ops", s.handleOps)
 			r.Get("/children", s.handleChildren)
+			r.Get("/comments", s.handleListComments)
 			r.Get("/status", s.handleStatus)
 			r.Get("/versions", s.handleListVersions)
 			r.Post("/versions", s.handleSaveVersion)
@@ -383,6 +384,11 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		list = []*usecase.PaperRef{}
 	}
 	respond(w, r, http.StatusOK, map[string]any{"papers": list}, err)
+}
+
+func (s *Server) handleListComments(w http.ResponseWriter, r *http.Request) {
+	list, err := s.uc.ListComments(r.Context(), principalFrom(r.Context()), wsParam(r), paperParam(r))
+	respond(w, r, http.StatusOK, map[string]any{"comments": list}, err)
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {

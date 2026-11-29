@@ -161,6 +161,8 @@ export function TableBlock({ block, ctx }: { block: Block; ctx: BlockContext }) 
                             onChange={ctx.actions.setDraft}
                             onBlur={() => ctx.actions.finishEdit(cell.id)}
                             onEditor={ctx.actions.onEditor}
+                            onComment={ctx.comments?.onDraft ? (d) => ctx.comments?.onDraft?.(cell, d) : undefined}
+                            commentOpen={ctx.comments ? (id) => ctx.comments?.marks.open.has(id) ?? false : undefined}
                             keys={{
                               onEscape: () => ctx.actions.finishEdit(cell.id),
                               onEnter: () => { ctx.actions.finishEdit(cell.id); editCell(rows[ri + 1]?.id, col.id) },
@@ -179,7 +181,7 @@ export function TableBlock({ block, ctx }: { block: Block; ctx: BlockContext }) 
                           if (!ctx.canEdit || !cell || e.button !== 0 || (e.target as HTMLElement).closest('.mention')) return
                           e.preventDefault()
                           ctx.actions.startEdit(cell, { x: e.clientX, y: e.clientY })
-                        }}>{cell ? renderMarkup(cell.content) : null}</div>
+                        }}>{cell ? renderMarkup(ctx.comments?.draft?.blockId === cell.id ? ctx.comments.draft.content : cell.content, ctx.comments?.marks) : null}</div>
                       )}
                       {who && <span className="ptag">{t('editing', { name: actorShort(who) })}</span>}
                       {ctx.canEdit && ci === 0 && (

@@ -22,6 +22,7 @@ import { fromDoc, toDoc, type PMDoc } from '../markup/tiptap'
 import { Popover } from '../ui/Popover'
 import { isNativeEnter } from '../utils/keyboard'
 import { NO_AUTOFILL } from '../utils/autofill'
+import { DRAFT_COMMENT } from '../utils/inline'
 
 // The rich text editor of one block (D11): formatting inside the block is
 // the editor's; splitting, joining and ordering blocks stay papers ops. The
@@ -44,6 +45,39 @@ const colorMark = (name: 'color' | 'bg', prefix: string) =>
 const Color = colorMark('color', 'mk-c-')
 const Background = colorMark('bg', 'mk-bg-')
 const SingleDoc = Document.extend({ content: 'paragraph' })
+
+// The range of a comment ([text]{comment=ID}). Ranges of different comments
+// may overlap, so the mark excludes nothing; text typed at its edge stays
+// outside it. Only the ranges of open comments are highlighted.
+const CommentRange = Mark.create<{ isOpen: (id: string) => boolean }>({
+  name: 'comment',
+  excludes: '',
+  inclusive: false,
+  addOptions() {
+    return { isOpen: () => true }
+  },
+  addAttributes() {
+    return { id: { default: null, parseHTML: (el) => el.getAttribute('data-comment-id') } }
+  },
+  parseHTML() {
+    return [{ tag: 'span[data-comment-id]' }]
+  },
+  renderHTML({ mark }) {
+    const id = String(mark.attrs.id)
+    const cls = id === DRAFT_COMMENT ? 'cmt draft' : this.options.isOpen(id) ? 'cmt' : null
+    return ['span', { class: cls, 'data-comment-id': id }, 0]
+  },
+})
+
+/** A comment about to be written on the selected text (S2). */
+export interface CommentDraft {
+  /** The block's text with the selection marked by DRAFT_COMMENT. */
+  content: string
+  /** The block's text the mark was added to. */
+  base: string
+  /** The plain text selected. */
+  quote: string
+}
 
 // A mention of a user: one atom the caret cannot enter, removed whole.
 const Mention = TiptapNode.create({
@@ -112,6 +146,8 @@ export interface RichKeys {
   multiline?: boolean
   /** While the slash menu is open, these keys go to it. */
   slashKey?: (key: 'ArrowUp' | 'ArrowDown' | 'Enter' | 'Escape') => boolean
+  /** With multiline: Mod+Enter submits instead of finishing. */
+  onSubmit?: () => void
 }
 
 function docJSON(editor: TiptapEditor): PMDoc {
@@ -136,7 +172,7 @@ function placeCaret(ed: TiptapEditor, caret: Caret) {
   ed.view.focus()
 }
 
-function FormatBar({ editor, anchor }: { editor: TiptapEditor; anchor: DOMRect }) {
+function FormatBar({ editor, anchor, onComment }: { editor: TiptapEditor; anchor: DOMRect; onComment?: () => void }) {
   const { t } = useTranslation()
   const [sub, setSub] = useState<'color' | 'link' | null>(null)
   const [href, setHref] = useState('')
@@ -173,6 +209,12 @@ function FormatBar({ editor, anchor }: { editor: TiptapEditor; anchor: DOMRect }
         <button type="button" title={t('color')} aria-label={t('color')} onClick={() => setSub(sub === 'color' ? null : 'color')}>
           <span style={{ fontWeight: 700, borderBottom: 'var(--sp-1) solid var(--mk-red)', lineHeight: 1 }}>A</span> ▾
         </button>
+        {onComment && (
+          <>
+            <span className="vs" />
+            <button type="button" className="fmt-cmt" title={t('comment')} onClick={onComment}><span aria-hidden>💬</span> {t('comment')}</button>
+          </>
+        )}
       </div>
       {sub === 'color' && barRef.current && (
         <Popover anchor={barRef.current} onClose={() => setSub(null)} label={t('color')}>
@@ -207,7 +249,7 @@ function FormatBar({ editor, anchor }: { editor: TiptapEditor; anchor: DOMRect }
   )
 }
 
-export function RichEditor({ value, onChange, onBlur, keys, placeholder, onPasteText, onPasteImage, caret = 'end', onSlash, onEditor, label }: {
+export function RichEditor({ value, onChange, onBlur, keys, placeholder, onPasteText, onPasteImage, caret = 'end', onSlash, onEditor, label, onComment, commentOpen }: {
   value: string
   /** changed is false while the document equals the initial one. */
   onChange: (markup: string, changed: boolean) => void
@@ -222,6 +264,10 @@ export function RichEditor({ value, onChange, onBlur, keys, placeholder, onPaste
   onSlash?: (s: Slash | null) => void
   onEditor?: (ed: TiptapEditor | null) => void
   label?: string
+  /** The toolbar's Comment: the selection becomes the range of a new comment. */
+  onComment?: (d: CommentDraft) => void
+  /** Whether a comment is open (only open ranges are highlighted). */
+  commentOpen?: (id: string) => boolean
 }) {
   const { t } = useTranslation()
   const initial = useRef(JSON.stringify(toDoc(value)))
@@ -229,6 +275,8 @@ export function RichEditor({ value, onChange, onBlur, keys, placeholder, onPaste
   keysRef.current = keys
   const pasteRef = useRef({ onPasteText, onPasteImage, onSlash })
   pasteRef.current = { onPasteText, onPasteImage, onSlash }
+  const openRef = useRef(commentOpen)
+  openRef.current = commentOpen
   const [selRect, setSelRect] = useState<DOMRect | null>(null)
   const ws = useParams().ws ?? ''
   const [mention, setMention] = useState<MentionAt | null>(null)
@@ -263,6 +311,7 @@ export function RichEditor({ value, onChange, onBlur, keys, placeholder, onPaste
   const editor = useEditor({
     extensions: [
       SingleDoc, Paragraph, Text, Bold, Italic, Strike, Code, HardBreak, Color, Background, Mention,
+      CommentRange.configure({ isOpen: (id) => openRef.current?.(id) ?? true }),
       Link.configure({ openOnClick: false, autolink: false, linkOnPaste: true, HTMLAttributes: { rel: 'noopener noreferrer', target: null } }),
       Placeholder.configure({ placeholder: placeholder ?? '' }),
     ],
@@ -333,7 +382,8 @@ export function RichEditor({ value, onChange, onBlur, keys, placeholder, onPaste
         if (isNativeEnter(event)) {
           if (k.multiline) {
             if (event.metaKey || event.ctrlKey) {
-              k.onEscape()
+              if (k.onSubmit) k.onSubmit()
+              else k.onEscape()
               return true
             }
             if (event.shiftKey && k.onSplit) {
@@ -436,7 +486,14 @@ export function RichEditor({ value, onChange, onBlur, keys, placeholder, onPaste
   return (
     <>
       <EditorContent editor={editor} />
-      {editor && selRect && <FormatBar editor={editor} anchor={selRect} />}
+      {editor && selRect && <FormatBar editor={editor} anchor={selRect} onComment={onComment ? () => {
+        const { from, to } = editor.state.selection
+        const type = editor.schema.marks.comment
+        if (!type) return
+        const doc = editor.state.tr.addMark(from, to, type.create({ id: DRAFT_COMMENT })).doc
+        const quote = editor.state.doc.textBetween(from, to, '\n', (n) => (n.type.name === 'mention' ? `@${String(n.attrs.name)}` : ''))
+        onComment({ content: fromDoc(doc.toJSON() as PMDoc), base: fromDoc(docJSON(editor)), quote })
+      } : undefined} />}
       {editor && mention && (
         <MentionMenu ws={ws} query={mention.query} anchor={mention.rect} keyRef={mentionKey}
           onClose={() => { mentionDismissed.current = mention.from; setMention(null) }}

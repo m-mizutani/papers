@@ -8,12 +8,13 @@ import type { Block, BlockProps, BlockType } from '../api/types'
 import { useTranslation } from '../i18n'
 import { plainText } from '../markup/markup'
 import { actorColor, actorName, actorShort } from '../utils/actors'
-import { renderMarkup, safeHref } from '../utils/inline'
+import { renderMarkup, safeHref, type CommentMarks } from '../utils/inline'
+import type { FrameComments } from './frameComment'
 import { TEXT_TYPES } from './blockTypes'
 import { ConflictPanel, type ConflictChoice, type ConflictState } from './ConflictPanel'
 import { Editor } from './Editor'
 import { Mermaid } from './Mermaid'
-import { RichEditor, type Caret, type Slash } from './RichEditor'
+import { RichEditor, type Caret, type CommentDraft, type Slash } from './RichEditor'
 import { DatabaseLine } from './DatabaseLine'
 import { RichFrame, frameTitle } from './RichFrame'
 import { gapBetween } from './spacing'
@@ -67,6 +68,23 @@ export interface BlockActions {
   current: () => PaperState | undefined
 }
 
+/** How blocks show comments (D25); none in a version. */
+export interface BlockComments {
+  marks: CommentMarks
+  /** Open comments per block (a table's include its cells'). */
+  counts: Map<string, number>
+  /** The block whose selected text a comment is being written on, shown with that range. */
+  draft: { blockId: string; content: string } | null
+  /** The count beside a block opens its comments. */
+  onBadge: (blockId: string) => void
+  /** The toolbar's Comment in the block being edited (null where comments cannot be written). */
+  onDraft: ((b: Block, d: CommentDraft) => void) | null
+  /** Comments on the text of an html or svg block. */
+  frame: (b: Block) => FrameComments | undefined
+  /** The block a version link points to (shown as selected). */
+  focus?: string
+}
+
 export interface BlockContext {
   ws: string
   state: PaperState
@@ -84,6 +102,7 @@ export interface BlockContext {
   external: boolean
   /** An earlier version is shown: HTML is not connected to its databases. */
   version?: boolean
+  comments?: BlockComments
   actions: BlockActions
 }
 
@@ -148,7 +167,9 @@ function TextBody({ block, ctx }: { block: Block; ctx: BlockContext }) {
   const ed = ctx.editing?.id === block.id ? ctx.editing : null
   const type = ed?.type ?? block.type
   const props = ed?.props ?? block.props
-  const content = ed ? null : (block.content ? renderMarkup(block.content) : null)
+  const cm = ctx.comments
+  const shownContent = cm?.draft?.blockId === block.id ? cm.draft.content : block.content
+  const content = ed ? null : (shownContent ? renderMarkup(shownContent, cm?.marks) : null)
   const text = ed ? (
     <RichEditor
       value={ed.draft}
@@ -168,6 +189,8 @@ function TextBody({ block, ctx }: { block: Block; ctx: BlockContext }) {
       }}
       onPasteText={type === 'image' ? undefined : ctx.actions.pasteLines}
       onPasteImage={ctx.actions.pasteImage}
+      onComment={cm?.onDraft ? (d) => cm.onDraft?.(block, d) : undefined}
+      commentOpen={cm ? (id) => cm.marks.open.has(id) : undefined}
     />
   ) : (
     <div className="txt" onMouseDown={(e) => {
@@ -238,7 +261,7 @@ function Body({ block, ctx }: { block: Block; ctx: BlockContext }) {
           {title && <div className="bar">{title}</div>}
           <RichFrame kind={block.type} content={block.content} height={block.props.height} title={title ?? actorName(block.created_by)}
             fields={block.props.fields} onField={ctx.canEdit ? (name, value) => ctx.actions.setField(block, name, value) : undefined} external={ctx.external}
-            ws={ctx.ws} databases={block.type === 'html' ? block.props.databases : undefined} connect={ctx.canEdit} />
+            ws={ctx.ws} databases={block.type === 'html' ? block.props.databases : undefined} connect={ctx.canEdit} comments={ctx.comments?.frame(block)} />
           {block.type === 'html' && !!block.props.databases?.length && (
             <DatabaseLine ws={ctx.ws} links={block.props.databases} of="block" connected={ctx.canEdit} version={ctx.version} />
           )}
@@ -248,7 +271,7 @@ function Body({ block, ctx }: { block: Block; ctx: BlockContext }) {
     case 'mermaid':
       return <div className="rich"><Mermaid source={block.content} /></div>
     default:
-      return <div className="txt">{renderMarkup(block.content)}</div>
+      return <div className="txt">{renderMarkup(block.content, ctx.comments?.marks)}</div>
   }
 }
 
@@ -268,7 +291,9 @@ export function BlockView({ block, prev, ctx }: { block: Block; prev?: Block; ct
   if (block.id.startsWith('tmp:')) classes.push('pending')
   if (mark) classes.push(`mark-${mark}`)
   if (props.checked && type === 'todo') classes.push('todo-done')
+  if (ctx.comments?.focus === block.id) classes.push('cfocus')
   const presenter = others[0]
+  const count = ctx.comments?.counts.get(block.id) ?? 0
   return (
     <div className={classes.join(' ')} data-block-id={block.id} style={presenter ? { ['--pc' as string]: actorColor(presenter) } : undefined}
       tabIndex={ctx.selected.has(block.id) ? -1 : undefined}>
@@ -280,6 +305,10 @@ export function BlockView({ block, prev, ctx }: { block: Block; prev?: Block; ct
       </div>
       <div className="bd">
         <Body block={block} ctx={ctx} />
+        {count > 0 && (
+          <button type="button" className="cbadge" aria-label={`${t('comments')} ${count}`} onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => { e.stopPropagation(); ctx.comments?.onBadge(block.id) }}><span aria-hidden>💬</span> {count}</button>
+        )}
         {presenter && <span className="ptag">{presenter.kind === 'agent' ? '✦ ' : ''}{t('editing', { name: actorShort(presenter) })}</span>}
         {editing && ctx.conflict && ctx.conflict.blockId === block.id && <ConflictPanel conflict={ctx.conflict} onChoose={ctx.actions.resolveConflict} />}
       </div>

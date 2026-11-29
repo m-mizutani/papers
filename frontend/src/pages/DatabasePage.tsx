@@ -19,6 +19,7 @@ import { IconPicker } from '../components/IconPicker'
 import { NO_AUTOFILL } from '../utils/autofill'
 import { parseNumberInput } from '../api/values'
 import { userTimeZone } from '../utils/timezone'
+import { useDocumentTitle } from '../utils/documentTitle'
 
 // A database: its items as a table, one column per property. Definitions
 // and the order of items are written through the database's batch, an
@@ -393,6 +394,9 @@ export function DatabasePage({ ws, paperId, me, sidebar, onChanged, layout }: {
     if (c.elements) return `${p.name}: ${(p.elements ?? []).filter((e) => c.elements?.includes(e.id)).map((e) => e.value).join(', ')}`
     return `${p.name} ${t(OP_LABEL[c.op])} ${c.date ?? c.text ?? ''}`
   }
+
+  // The browser tab shows the title as the page shows it, untitled included.
+  useDocumentTitle(state ? title.trim() || t('untitledDatabase') : undefined)
 
   // ---- rendering ----
 

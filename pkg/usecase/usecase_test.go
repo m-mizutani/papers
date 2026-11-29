@@ -165,6 +165,8 @@ type counting struct {
 	blocks int
 	// calls counts the other reads by method name.
 	calls map[string]int
+	// commentCalls counts reads of comments and of their blocks.
+	commentCalls map[string]int
 	// failChildren makes the next calls of ListChildrenOf fail.
 	failChildren int
 	// failTx makes the next transactions fail after their writes are
@@ -180,7 +182,7 @@ func (c *counting) RunTx(ctx context.Context, ws model.WorkspaceID, fn func(tx i
 	}
 	c.mu.Unlock()
 	return c.Repository.RunTx(ctx, ws, func(tx interfaces.Tx) error {
-		if err := fn(tx); err != nil {
+		if err := fn(&countingTx{Tx: tx, c: c}); err != nil {
 			return err
 		}
 		if fail {
@@ -263,7 +265,60 @@ func (c *counting) ListChildrenOf(ctx context.Context, ws model.WorkspaceID, par
 func (c *counting) reset() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.papers, c.blocks, c.calls = 0, 0, nil
+	c.papers, c.blocks, c.calls, c.commentCalls = 0, 0, nil, nil
+}
+
+// commentRead counts the reads the comment tests pin down, apart from
+// reads() so that other tests' counts stay as they are.
+func (c *counting) commentRead(name string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.commentCalls == nil {
+		c.commentCalls = map[string]int{}
+	}
+	c.commentCalls[name]++
+}
+
+func (c *counting) commentReads(name string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.commentCalls[name]
+}
+
+func (c *counting) ListComments(ctx context.Context, ws model.WorkspaceID, paper model.PaperID) ([]*model.Comment, error) {
+	c.commentRead("ListComments")
+	return c.Repository.ListComments(ctx, ws, paper)
+}
+
+func (c *counting) GetBlocks(ctx context.Context, ws model.WorkspaceID, paper model.PaperID, ids []model.BlockID) ([]*model.Block, error) {
+	c.commentRead("GetBlocks")
+	return c.Repository.GetBlocks(ctx, ws, paper, ids)
+}
+
+func (c *counting) GetVersion(ctx context.Context, ws model.WorkspaceID, paper model.PaperID, number int) (*model.Version, error) {
+	c.commentRead("GetVersion")
+	return c.Repository.GetVersion(ctx, ws, paper, number)
+}
+
+// countingTx counts the comment reads of a transaction.
+type countingTx struct {
+	interfaces.Tx
+	c *counting
+}
+
+func (t *countingTx) GetComments(paper model.PaperID, ids []model.CommentID) ([]*model.Comment, error) {
+	t.c.commentRead("Tx.GetComments")
+	return t.Tx.GetComments(paper, ids)
+}
+
+func (t *countingTx) ListCommentsOfBlocks(paper model.PaperID, blocks []model.BlockID) ([]*model.Comment, error) {
+	t.c.commentRead("Tx.ListCommentsOfBlocks")
+	return t.Tx.ListCommentsOfBlocks(paper, blocks)
+}
+
+func (t *countingTx) GetBlocks(paper model.PaperID, ids []model.BlockID) ([]*model.Block, error) {
+	t.c.commentRead("Tx.GetBlocks")
+	return t.Tx.GetBlocks(paper, ids)
 }
 
 func (c *counting) GetPaper(ctx context.Context, ws model.WorkspaceID, id model.PaperID) (*model.Paper, error) {

@@ -64,6 +64,7 @@ const (
 	colVersions    = "versions"
 	colSnapshots   = "snapshots"
 	colEvents      = "events"
+	colComments    = "comments"
 	colAttachments = "attachments"
 	colProperties  = "properties"
 	colForwards    = "forwards"

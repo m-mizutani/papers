@@ -77,6 +77,7 @@ var RequiredIndexes = []IndexSpec{
 	{CollectionGroup: colVersions, Fields: []IndexField{{"Number", IndexDesc}}, Query: "ListVersions"},
 	{CollectionGroup: colEvents, Fields: []IndexField{{"Event.At", IndexAsc}}, Query: "ListEvents, Watch"},
 	{CollectionGroup: colAttachments, Fields: []IndexField{{"SHA256", IndexAsc}}, Query: "FindAttachmentByHash"},
+	{CollectionGroup: colComments, Fields: []IndexField{{"BlockID", IndexAsc}}, Query: "ListCommentsOfBlocks (the first comments of deleted blocks)"},
 	{CollectionGroup: colJobs, Fields: []IndexField{{"State", IndexAsc}, {"LeaseUntil", IndexAsc}}, Query: "ListRunnableJobs"},
 	{CollectionGroup: colJobItems, Fields: []IndexField{{"Expanded", IndexAsc}, {"Depth", IndexAsc}}, Query: "ListUnexpandedJobItems"},
 	{CollectionGroup: colJobItems, Fields: []IndexField{{"Stage", IndexAsc}, {"Depth", IndexAsc}}, Query: "ListJobItemsAt"},

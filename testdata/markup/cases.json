@@ -81,7 +81,7 @@
     "plain": "**  **"
   },
   {
-    "in": "[link](\u003c/x y\u003e)",
+    "in": "[link](</x y>)",
     "normalized": "[link](/x%20y)",
     "plain": "link"
   },
@@ -184,5 +184,75 @@
     "in": "[[@Alice]{user=1csQdaLtbzOEz6NzfMfH6Z} here]{.red}",
     "normalized": "[[@Alice]{user=1csQdaLtbzOEz6NzfMfH6Z} here]{.red}",
     "plain": "@Alice here"
+  },
+  {
+    "in": "Confirm the [**rollback plan**]{comment=1aCommentAAAAAAAAAAAAA} today",
+    "normalized": "Confirm the [**rollback plan**]{comment=1aCommentAAAAAAAAAAAAA} today",
+    "plain": "Confirm the rollback plan today"
+  },
+  {
+    "in": "**[rollback]{comment=1aCommentAAAAAAAAAAAAA}**",
+    "normalized": "[**rollback**]{comment=1aCommentAAAAAAAAAAAAA}",
+    "plain": "rollback"
+  },
+  {
+    "in": "[[red]{comment=1aCommentAAAAAAAAAAAAA}]{.red}",
+    "normalized": "[[red]{.red}]{comment=1aCommentAAAAAAAAAAAAA}",
+    "plain": "red"
+  },
+  {
+    "in": "**the [rollback plan]{comment=1aCommentAAAAAAAAAAAAA} now**",
+    "normalized": "**the** [**rollback plan**]{comment=1aCommentAAAAAAAAAAAAA} **now**",
+    "plain": "the rollback plan now"
+  },
+  {
+    "in": "[see [docs]{comment=1aCommentAAAAAAAAAAAAA}](https://example.com/a)",
+    "normalized": "[see ](https://example.com/a)[[docs](https://example.com/a)]{comment=1aCommentAAAAAAAAAAAAA}",
+    "plain": "see docs"
+  },
+  {
+    "in": "[goes [live at]{comment=1aCommentAAAAAAAAAAAAA}]{comment=1bCommentBBBBBBBBBBBBB}[ 10:00]{comment=1bCommentBBBBBBBBBBBBB}",
+    "normalized": "[goes ]{comment=1bCommentBBBBBBBBBBBBB}[[live at]{comment=1bCommentBBBBBBBBBBBBB}]{comment=1aCommentAAAAAAAAAAAAA}[ 10:00]{comment=1bCommentBBBBBBBBBBBBB}",
+    "plain": "goes live at 10:00"
+  },
+  {
+    "in": "[[a]{comment=1bCommentBBBBBBBBBBBBB}b]{comment=1aCommentAAAAAAAAAAAAA}",
+    "normalized": "[[a]{comment=1bCommentBBBBBBBBBBBBB}b]{comment=1aCommentAAAAAAAAAAAAA}",
+    "plain": "ab"
+  },
+  {
+    "in": "[a]{comment=1aCommentAAAAAAAAAAAAA}[b]{comment=1aCommentAAAAAAAAAAAAA}",
+    "normalized": "[ab]{comment=1aCommentAAAAAAAAAAAAA}",
+    "plain": "ab"
+  },
+  {
+    "in": "x[]{comment=1aCommentAAAAAAAAAAAAA}y",
+    "normalized": "xy",
+    "plain": "xy"
+  },
+  {
+    "in": "[[a]{comment=1aCommentAAAAAAAAAAAAA}]{comment=1aCommentAAAAAAAAAAAAA}",
+    "normalized": "[a]{comment=1aCommentAAAAAAAAAAAAA}",
+    "plain": "a"
+  },
+  {
+    "in": "[a]{comment=abc}",
+    "normalized": "\\[a]{comment=abc}",
+    "plain": "[a]{comment=abc}"
+  },
+  {
+    "in": "[a]{comment=1aCommentAAAAAAAAAAAAA .red}",
+    "normalized": "\\[a]{comment=1aCommentAAAAAAAAAAAAA .red}",
+    "plain": "[a]{comment=1aCommentAAAAAAAAAAAAA .red}"
+  },
+  {
+    "in": "[a]{comment=ref:c1}",
+    "normalized": "\\[a]{comment=ref:c1}",
+    "plain": "[a]{comment=ref:c1}"
+  },
+  {
+    "in": "[ask [@Bob]{user=1csQdaLtbzOEz6NzfMfH6Z} `now`]{comment=1aCommentAAAAAAAAAAAAA}",
+    "normalized": "[ask [@Bob]{user=1csQdaLtbzOEz6NzfMfH6Z} `now`]{comment=1aCommentAAAAAAAAAAAAA}",
+    "plain": "ask @Bob now"
   }
 ]

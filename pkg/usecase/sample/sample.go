@@ -41,6 +41,35 @@ type Entry struct {
 	// Databases are the sample databases an HTML paper is connected to,
 	// by their keys.
 	Databases []DatabaseLink
+	// Comments is a JSON Comments file: batches of comment ops (and the
+	// block ops that mark ranges) sent after the body is written.
+	Comments string
+}
+
+// Comments is the definition of a sample's comments: batches sent one
+// after another, as people and agents would send them. Where an op names a
+// block (block_id, after), "text:<start>" is the block whose plain text
+// starts so and "html_page" the HTML paper's block; "id:<ref>" anywhere is
+// what a ref of an earlier batch named. An update or delete without
+// base_rev is based on the block's current revision.
+type Comments struct {
+	Batches [][]json.RawMessage `json:"batches"`
+}
+
+// ReadComments reads a comments definition file.
+func ReadComments(name string) (*Comments, error) {
+	b, err := Read(name)
+	if err != nil {
+		return nil, err
+	}
+	var c Comments
+	if err := json.Unmarshal(b, &c); err != nil {
+		return nil, goerr.Wrap(err, "failed to parse sample comments", goerr.V("name", name))
+	}
+	if len(c.Batches) == 0 {
+		return nil, goerr.New("a sample comments file has no batches", goerr.V("name", name))
+	}
+	return &c, nil
 }
 
 // DatabaseLink connects an HTML sample to a sample database.
@@ -53,10 +82,10 @@ type DatabaseLink struct {
 // children appear in their parent's body in this order, after its Markdown.
 func Entries() []Entry {
 	return []Entry{
-		{Key: "welcome", Title: "Welcome to papers", Icon: "👋", Kind: model.PaperKindBlocks, File: "welcome.md"},
+		{Key: "welcome", Title: "Welcome to papers", Icon: "👋", Kind: model.PaperKindBlocks, File: "welcome.md", Comments: "welcome.comments.json"},
 		{Key: "agents", Title: "Working with AI agents", Icon: "🤖", Kind: model.PaperKindBlocks, File: "agents.md", Parent: "welcome"},
 		{Key: "rich", Title: "Diagrams and rich blocks", Icon: "🎨", Kind: model.PaperKindBlocks, File: "rich.md"},
-		{Key: "dashboard", Title: "Release dashboard", Kind: model.PaperKindHTML, File: "dashboard.html"},
+		{Key: "dashboard", Title: "Release dashboard", Kind: model.PaperKindHTML, File: "dashboard.html", Comments: "dashboard.comments.json"},
 		{Key: "roadmap", Title: "Product roadmap", Kind: model.PaperKindDatabase, File: "roadmap.json"},
 		{Key: "board", Title: "Roadmap board", Kind: model.PaperKindHTML, File: "board.html", Databases: []DatabaseLink{{Key: "roadmap", Write: true}}},
 		{Key: "orders", Title: "Café orders", Icon: "☕", Kind: model.PaperKindDatabase, File: "orders.json"},

@@ -267,6 +267,21 @@ func (r *Repository) GetVersion(_ context.Context, ws model.WorkspaceID, paper m
 	return clone(v), nil
 }
 
+func (r *Repository) ListComments(_ context.Context, ws model.WorkspaceID, paper model.PaperID) ([]*model.Comment, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	d, err := r.data(ws, paper)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*model.Comment, 0, len(d.comments))
+	for _, c := range d.comments {
+		out = append(out, clone(c))
+	}
+	slices.SortFunc(out, func(a, b *model.Comment) int { return cmp.Compare(a.ID, b.ID) })
+	return out, nil
+}
+
 func (r *Repository) GetSnapshots(_ context.Context, ws model.WorkspaceID, paper model.PaperID, refs []model.SnapshotRef) ([]*model.BlockSnapshot, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -306,6 +321,8 @@ type memTx struct {
 	values      map[model.PropertyValueRef]*model.PropertyValue
 	// valueDeletes are staged deletions of property values.
 	valueDeletes map[model.PropertyValueRef]bool
+	// comments holds staged comments; nil marks a staged deletion.
+	comments map[paperKey]map[model.CommentID]*model.Comment
 }
 
 func (t *memTx) paperExists(id model.PaperID) bool {
@@ -610,6 +627,85 @@ func (t *memTx) DeletePropertyValue(item model.PaperID, property model.PropertyI
 	return nil
 }
 
+// comment returns the comment as the transaction sees it, and whether the
+// transaction staged it (a staged deletion is (nil, true)).
+func (t *memTx) comment(paper model.PaperID, id model.CommentID) (*model.Comment, bool) {
+	if c, ok := t.comments[paperKey{t.ws, paper}][id]; ok {
+		return c, true
+	}
+	if d := t.r.papers[paperKey{t.ws, paper}]; d != nil {
+		return d.comments[id], false
+	}
+	return nil, false
+}
+
+func (t *memTx) GetComments(paper model.PaperID, ids []model.CommentID) ([]*model.Comment, error) {
+	t.r.mu.RLock()
+	defer t.r.mu.RUnlock()
+	var out []*model.Comment
+	seen := map[model.CommentID]bool{}
+	for _, id := range ids {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if c, _ := t.comment(paper, id); c != nil {
+			out = append(out, clone(c))
+		}
+	}
+	return out, nil
+}
+
+func (t *memTx) ListCommentsOfBlocks(paper model.PaperID, blocks []model.BlockID) ([]*model.Comment, error) {
+	t.r.mu.RLock()
+	defer t.r.mu.RUnlock()
+	want := map[model.BlockID]bool{}
+	for _, b := range blocks {
+		want[b] = true
+	}
+	ids := map[model.CommentID]bool{}
+	if d := t.r.papers[paperKey{t.ws, paper}]; d != nil {
+		for id := range d.comments {
+			ids[id] = true
+		}
+	}
+	for id := range t.comments[paperKey{t.ws, paper}] {
+		ids[id] = true
+	}
+	var out []*model.Comment
+	for id := range ids {
+		if c, _ := t.comment(paper, id); c != nil && c.BlockID != "" && want[c.BlockID] {
+			out = append(out, clone(c))
+		}
+	}
+	slices.SortFunc(out, func(a, b *model.Comment) int { return cmp.Compare(a.ID, b.ID) })
+	return out, nil
+}
+
+func (t *memTx) PutComment(c *model.Comment) error {
+	if err := c.Validate(); err != nil {
+		return err
+	}
+	if c.WorkspaceID != t.ws || !t.paperExists(c.PaperID) {
+		return goerr.Wrap(model.ErrInvalidArgument, "comment belongs to an unknown paper", goerr.V("paper_id", c.PaperID))
+	}
+	key := paperKey{t.ws, c.PaperID}
+	if t.comments[key] == nil {
+		t.comments[key] = map[model.CommentID]*model.Comment{}
+	}
+	t.comments[key][c.ID] = clone(c)
+	return nil
+}
+
+func (t *memTx) DeleteComment(paper model.PaperID, id model.CommentID) error {
+	key := paperKey{t.ws, paper}
+	if t.comments[key] == nil {
+		t.comments[key] = map[model.CommentID]*model.Comment{}
+	}
+	t.comments[key][id] = nil
+	return nil
+}
+
 func (t *memTx) PutForward(f *model.Forward) error {
 	t.forwards = append(t.forwards, clone(f))
 	return nil
@@ -637,6 +733,7 @@ func (r *Repository) RunTx(_ context.Context, ws model.WorkspaceID, fn func(tx i
 		items:        map[model.JobID]map[model.PaperID]*model.JobItem{},
 		values:       map[model.PropertyValueRef]*model.PropertyValue{},
 		valueDeletes: map[model.PropertyValueRef]bool{},
+		comments:     map[paperKey]map[model.CommentID]*model.Comment{},
 	}
 	if err := fn(t); err != nil {
 		return err
@@ -682,6 +779,19 @@ func (r *Repository) RunTx(_ context.Context, ws model.WorkspaceID, fn func(tx i
 	for ref, v := range t.values {
 		if d := r.papers[paperKey{ws, ref.PaperID}]; d != nil {
 			d.values[ref.PropertyID] = v.Clone()
+		}
+	}
+	for key, cs := range t.comments {
+		d := r.papers[key]
+		if d == nil {
+			continue
+		}
+		for id, c := range cs {
+			if c == nil {
+				delete(d.comments, id)
+			} else {
+				d.comments[id] = clone(c)
+			}
 		}
 	}
 	for _, v := range t.versions {

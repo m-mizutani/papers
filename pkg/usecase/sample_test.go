@@ -434,3 +434,37 @@ func TestSeedSamplesConnectsTheAppMockToItsOrders(t *testing.T) {
 	gt.Equal(t, view.Databases, []model.DatabaseLink{{ID: titles["Café orders"].ID, Write: true}})
 	gt.Equal(t, titles["Mika"].DatabaseID, titles["Café orders"].ID)
 }
+
+func TestSamplesShowComments(t *testing.T) { // T32
+	e := newEnv(t)
+	seed(t, e)
+	ctx := context.Background()
+	alice := e.user(t, "alice")
+	papers := byTitle(allPapers(t, e, wsA))
+
+	places := map[usecase.CommentPlace]int{}
+	resolved, mentionReplies := 0, 0
+	for _, title := range []string{"Welcome to papers", "Release dashboard"} {
+		list := gt.R1(e.uc.ListComments(ctx, alice, wsA, papers[title].ID)).NoError(t)
+		for _, c := range list {
+			if c.IsReply() {
+				if strings.Contains(c.Body, "{user=") {
+					mentionReplies++
+				}
+				continue
+			}
+			places[c.Place]++
+			if c.Resolved() {
+				resolved++
+			}
+			if c.Place == usecase.PlaceBlockDeleted {
+				gt.True(t, c.BlockText != "")
+			}
+		}
+	}
+	for _, place := range []usecase.CommentPlace{usecase.PlaceRange, usecase.PlaceRemoved, usecase.PlaceBlock, usecase.PlaceBlockDeleted, usecase.PlaceHTML} {
+		gt.True(t, places[place] > 0)
+	}
+	gt.True(t, resolved > 0)
+	gt.True(t, mentionReplies > 0)
+}

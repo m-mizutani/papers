@@ -265,6 +265,7 @@ export type OpKind =
   | 'add_property' | 'update_property' | 'move_property' | 'delete_property'
   | 'add_element' | 'update_element' | 'move_element' | 'delete_element'
   | 'insert_item' | 'set_values' | 'move_item'
+  | 'insert_comment' | 'update_comment' | 'delete_comment' | 'resolve_comment'
 
 export interface Op {
   op: OpKind
@@ -303,6 +304,57 @@ export interface Op {
   color?: string
   /** Property values by property id (or ref); null clears. */
   set?: Record<string, Value | null>
+  /** update_comment, delete_comment, resolve_comment: the comment. */
+  comment_id?: string
+  /** insert_comment of a reply: the first comment it answers (ID or ref). */
+  reply_to?: string
+  /** insert_comment, update_comment: the comment's markup. */
+  body?: string
+  /** insert_comment on an html_page, html or svg block: the range. */
+  selector?: CommentSelector
+  /** resolve_comment: true resolves, false reopens. */
+  resolved?: boolean
+}
+
+/** A range in the shown text of an HTML document (docs/design.md#comments-in-html). */
+export interface CommentSelector {
+  exact: string
+  prefix: string
+  suffix: string
+  /** Where exact started in the shown text, in UTF-16 code units. */
+  position: number
+}
+
+/** Where a first comment is shown (worked out each time it is read). */
+export type CommentPlace = 'range' | 'removed' | 'html' | 'block' | 'block_deleted'
+
+export interface Comment {
+  id: string
+  workspace_id: string
+  paper_id: string
+  /** The block a first comment belongs to; empty for a reply. */
+  block_id?: string
+  /** The first comment a reply answers. */
+  reply_to?: string
+  body: string
+  /** The plain text of the range when it was written (empty for the whole block). */
+  quote?: string
+  selector?: CommentSelector
+  /** The block's plain text, written when the block was deleted. */
+  block_text?: string
+  resolved_at?: string
+  resolved_by?: Actor
+  created_by: Actor
+  created_at: string
+  updated_at: string
+  /** The list sets these on first comments: the place, and the latest version holding a deleted block. */
+  place?: CommentPlace
+  version?: number
+}
+
+export interface DeletedBlockComments {
+  block_id: string
+  count: number
 }
 
 export interface Conflict {
@@ -338,6 +390,9 @@ export interface BatchResult {
   not_restored?: NotRestored[]
   items?: Paper[]
   values?: PropertyValue[]
+  comments?: Comment[]
+  deleted_comments?: string[]
+  comments_on_deleted_blocks?: DeletedBlockComments[]
 }
 
 export interface PaperView {
@@ -467,6 +522,7 @@ export interface Presence {
 
 export type EventType = 'block_put' | 'block_deleted' | 'paper_updated' | 'paper_deleted' | 'version_saved' | 'presence'
   | 'item_put' | 'item_deleted' | 'property_value_put' | 'property_value_deleted'
+  | 'comment_put' | 'comment_deleted'
 
 export interface PaperEvent {
   type: EventType
@@ -481,6 +537,8 @@ export interface PaperEvent {
   property_value?: PropertyValue
   item_id?: string
   property_id?: string
+  comment?: Comment
+  comment_id?: string
 }
 
 export interface Me {

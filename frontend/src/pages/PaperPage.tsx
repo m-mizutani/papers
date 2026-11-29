@@ -4,11 +4,16 @@ import { flushSync } from 'react-dom'
 import { Link, useNavigate } from 'react-router'
 import { ApiError, api, loadAllBlocks } from '../api/client'
 import { LiveConnection } from '../api/live'
+import { applyComments, blockCounts, initComments, isOpen, leftOnDelete, threadsOf, type CommentsState } from '../api/comments'
+import { CommentsDrawer, type CommentTarget, type CommentsTab } from '../components/CommentsDrawer'
+import type { FrameComments } from '../components/frameComment'
+import type { CommentDraft } from '../components/RichEditor'
+import { DRAFT_COMMENT, type CommentMarks } from '../utils/inline'
 import {
   applyBlocks, applyChildren, applyPaper, applyPresence, byOrder, cellsOf, editorsOf, initState, listNumbers, replaceTemp, topLevel, type PaperState,
 } from '../api/paperState'
-import type { Actor, BatchResult, Block, BlockProps, BlockType, ChildOutcome, DiffEntry, Me, Op, PaperEvent, PaperKind, Property, PaperStatusInfo, PaperView, Sidebar, VersionSummary, Workspace } from '../api/types'
-import { BlockView, type BlockContext, type EditingState, type Mark } from '../components/BlockView'
+import type { Actor, BatchResult, Block, BlockProps, BlockType, ChildOutcome, CommentSelector, DiffEntry, Me, Op, PaperEvent, PaperKind, Property, PaperStatusInfo, PaperView, Sidebar, VersionSummary, Workspace } from '../api/types'
+import { BlockView, type BlockComments, type BlockContext, type EditingState, type Mark } from '../components/BlockView'
 import { CONTINUING, TEXT_TYPES, TURN_INTO, matchChoices, type TypeChoice } from '../components/blockTypes'
 import type { ConflictChoice, ConflictState } from '../components/ConflictPanel'
 import { IconPicker } from '../components/IconPicker'
@@ -39,6 +44,7 @@ import { keyBetween } from '../utils/order'
 import type { Layout } from '../App'
 import { NO_AUTOFILL } from '../utils/autofill'
 import { useAutoHeight } from '../utils/autoHeight'
+import { useDocumentTitle } from '../utils/documentTitle'
 
 const RECENT_MS = 1400
 const PRESENCE_REFRESH_MS = 30000
@@ -173,6 +179,13 @@ type Dialog =
   | { kind: 'trashOther' }
   | { kind: 'trashChild'; block: Block }
   | { kind: 'cellBusy'; who: Actor; run: () => void }
+  | { kind: 'deleteComments'; blocks: number; comments: number; run: () => void }
+
+/** A comment being written: on a range of text (draft), in an HTML document (selector), or on a whole block. */
+type Writing = CommentTarget & { draft?: CommentDraft & { rev: number }; selector?: CommentSelector }
+
+const PHONE_W = 860
+const COMMENT_RELOAD_MS = 400
 
 export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onChanged, layout, onView, onKind }: {
   ws: string
@@ -227,6 +240,17 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
   // An item's property definitions (its database's) and values.
   const [itemProps, setItemProps] = useState<Property[]>([])
   const [itemValues, setItemValues] = useState<ItemValues>(() => ({ values: new Map(), cleared: new Map() }))
+  // Comments (D25): null while loading.
+  const [comments, setComments] = useState<CommentsState | null>(null)
+  const commentsRef = useRef<CommentsState | null>(null)
+  commentsRef.current = comments
+  const [commentsFailed, setCommentsFailed] = useState(false)
+  const [cTab, setCTab] = useState<CommentsTab>('open')
+  const [activeComment, setActiveComment] = useState<string | null>(null)
+  const [cWriting, setWritingState] = useState<Writing | null>(null)
+  const [htmlFound, setHtmlFound] = useState<Map<string, boolean>>(() => new Map())
+  const [cFocus, setCFocus] = useState<string | undefined>(undefined)
+  const commentReload = useRef<number | undefined>(undefined)
 
   const stateRef = useRef<PaperState | undefined>(undefined)
   stateRef.current = state
@@ -267,6 +291,31 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
   const refreshStatus = useCallback(() => {
     void api.status(ws, paperId).then(setStatus).catch(() => undefined)
   }, [ws, paperId])
+
+  const commitComments = useCallback((next: CommentsState) => {
+    commentsRef.current = next
+    setComments(next)
+  }, [])
+  const loadComments = useCallback(async () => {
+    if (version !== undefined) return
+    try {
+      const list = await api.comments(ws, paperId)
+      commitComments(initComments(list))
+      setCommentsFailed(false)
+    } catch {
+      setCommentsFailed(true)
+    }
+  }, [ws, paperId, version, commitComments])
+  /** Reads the list again soon (a block with comments was deleted: their version links come with the list). */
+  const reloadCommentsSoon = useCallback(() => {
+    window.clearTimeout(commentReload.current)
+    commentReload.current = window.setTimeout(() => void loadComments(), COMMENT_RELOAD_MS)
+  }, [loadComments])
+  const takeComments = useCallback((res: Pick<BatchResult, 'comments' | 'deleted_comments' | 'comments_on_deleted_blocks'>) => {
+    const cur = commentsRef.current
+    if (cur && (res.comments?.length || res.deleted_comments?.length)) commitComments(applyComments(cur, res.comments ?? [], res.deleted_comments ?? []))
+    if (res.comments_on_deleted_blocks?.length) reloadCommentsSoon()
+  }, [commitComments, reloadCommentsSoon])
 
   const load = useCallback(async () => {
     try {
@@ -419,11 +468,18 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
     setShowChanges(false)
     history.current.clear()
     setSlow(false)
+    setComments(null)
+    commentsRef.current = null
+    setCommentsFailed(false)
+    setActiveComment(null)
+    setWritingState(null)
+    setHtmlFound(new Map())
     const slowTimer = window.setTimeout(() => setSlow(true), SLOW_MS)
     void load().then(() => { window.clearTimeout(slowTimer); onChanged() })
     if (readOnlyVersion) return () => window.clearTimeout(slowTimer)
+    void loadComments()
     const live = new LiveConnection(api.liveURL(ws, paperId), {
-      onHello: () => void load(),
+      onHello: () => { void load(); void loadComments() },
       onStatus: setConn,
       onEvent: (ev: PaperEvent) => {
         const cur = stateRef.current
@@ -441,8 +497,18 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
             }
             break
           case 'block_deleted':
-            if (ev.block_id) receive([], [ev.block_id], undefined, false)
+            if (ev.block_id) {
+              receive([], [ev.block_id], undefined, false)
+              const id = ev.block_id
+              if ([...(commentsRef.current?.byId.values() ?? [])].some((c) => c.block_id === id)) reloadCommentsSoon()
+            }
             break
+          case 'comment_put':
+          case 'comment_deleted': {
+            const cs = commentsRef.current
+            if (cs) commitComments(applyComments(cs, ev.comment ? [ev.comment] : [], ev.comment_id ? [ev.comment_id] : []))
+            break
+          }
           case 'paper_updated':
             if (ev.paper && ev.paper.id === paperId) {
               // Another writer's title or icon change shows in the sidebar too.
@@ -471,9 +537,10 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
     })
     return () => {
       window.clearTimeout(slowTimer)
+      window.clearTimeout(commentReload.current)
       live.close()
     }
-  }, [ws, paperId, readOnlyVersion, load, receive, commit, refreshStatus, me.user.id, onChanged, setEdit, openConflict, setSelected])
+  }, [ws, paperId, readOnlyVersion, load, receive, commit, refreshStatus, me.user.id, onChanged, setEdit, openConflict, setSelected, loadComments, commitComments, reloadCommentsSoon])
 
   // Presence: tell others which block I am editing, and when I stop.
   const editingId = editing?.id
@@ -504,6 +571,7 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
       const res = await api.ops(ws, paperId, ops, opts.force ?? false)
       opts.beforeApply?.(res)
       receive(res.blocks ?? [], res.deleted ?? [], res.paper, true)
+      takeComments(res)
       if (before && opts.record !== false) history.current.record(stepsFor(ops, before, res), opts.session)
       const kids = (res.blocks ?? []).filter((b) => b.type === 'paper')
       if (kids.length || (res.deleted ?? []).length) {
@@ -553,7 +621,7 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
         receive(late, [], undefined, false)
       }
     }
-  }, [ws, paperId, receive, commit, onChanged, refreshStatus, t, toast, openConflict])
+  }, [ws, paperId, receive, commit, onChanged, refreshStatus, t, toast, openConflict, takeComments])
 
   const runOk = useCallback(async (ops: Op[]) => (await run(ops)) !== null, [run])
 
@@ -690,6 +758,30 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
     return extra.length ? [...list, ...extra].sort(byOrder) : list
   }, [state, conflict, diffMarks, readOnlyVersion, showChanges])
   const live = useMemo(() => (state ? topLevel(state) : []), [state])
+  // Comment threads in the order of their blocks (a cell at its table's place).
+  const threads = useMemo(() => {
+    if (!comments || !state) return null
+    const at = new Map(live.map((b, i) => [b.id, i]))
+    return threadsOf(comments, state.blocks, (id) => {
+      const b = state.blocks.get(id)
+      return at.get(b?.parent_id ?? id) ?? at.size
+    })
+  }, [comments, state, live])
+  const threadsRef = useRef(threads)
+  threadsRef.current = threads
+  /**
+   * Runs a delete, after asking when it leaves comments on the deleted
+   * blocks (S8). written: the blocks the same batch writes, whose text may
+   * take ranges along (a join).
+   */
+  const confirmDelete = useCallback((ids: string[], go: () => void, written?: Map<string, string>) => {
+    const s = stateRef.current
+    // a table's cells go with it
+    const all = s ? [...ids, ...[...s.blocks.values()].filter((b) => b.parent_id && ids.includes(b.parent_id)).map((b) => b.id)] : ids
+    const n = leftOnDelete(threadsRef.current ?? [], all, written)
+    if (n === 0) go()
+    else setDialog({ kind: 'deleteComments', blocks: ids.length, comments: n, run: go })
+  }, [])
   const selIds = useMemo(() => selectedIds(live, selection), [live, selection])
   const selIdsRef = useRef(selIds)
   selIdsRef.current = selIds
@@ -745,7 +837,9 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
     const prev = idx > 0 ? live[idx - 1] : undefined
     if (!prev) return
     const joinable = TEXT_TYPES.has(prev.type)
-    void serial(async () => {
+    const before = stateRef.current?.blocks.get(prev.id) ?? prev
+    // only a join or an empty block deletes it
+    confirmDelete(joinable || text === '' ? [ed.id] : [], () => void serial(async () => {
       const id = await realId(ed.id)
       if (!id) return
       if (!joinable) {
@@ -764,8 +858,8 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
         const fresh = stateRef.current?.blocks.get(prev.id)
         if (fresh) startEdit(fresh, { offset })
       }
-    })
-  }, [live, runOk, run, realId, startEdit, flushEdit, setEdit, serial, baseFor, setSelected])
+    }), joinable ? new Map([[prev.id, before.content + text]]) : undefined)
+  }, [live, runOk, run, realId, startEdit, flushEdit, setEdit, serial, baseFor, setSelected, confirmDelete])
 
   const arrowOut = useCallback((dir: 'up' | 'down') => {
     const ed = editingRef.current
@@ -1009,11 +1103,13 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
       setDialog({ kind: 'trashChild', block: b })
       return
     }
-    if (editingRef.current?.id === b.id) setEdit(null)
-    void run([{ op: 'delete', block_id: b.id, base_rev: b.rev }]).then((res) => {
-      if (res) toast(t('blockDeleted'), { label: t('undo'), run: () => void undoRef.current('undo') })
+    confirmDelete([b.id], () => {
+      if (editingRef.current?.id === b.id) setEdit(null)
+      void run([{ op: 'delete', block_id: b.id, base_rev: b.rev }]).then((res) => {
+        if (res) toast(t('blockDeleted'), { label: t('undo'), run: () => void undoRef.current('undo') })
+      })
     })
-  }, [run, setEdit, toast, t])
+  }, [run, setEdit, toast, t, confirmDelete])
 
   /** Moves blocks (list order) one place up or down, together. */
   const moveBlocks = useCallback((ids: string[], dir: -1 | 1) => {
@@ -1034,18 +1130,20 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
       toast(t('childPapersInSelection'))
       return false
     }
-    if (bs.some((b) => b.id === editingRef.current?.id)) setEdit(null)
-    // After any edit still being sent (a drag ends the edit), based on what it produced.
-    void serial(async () => {
-      const cur = stateRef.current
-      const res = await run(bs.map((b) => ({ op: 'delete', block_id: b.id, base_rev: baseFor(b.id, cur?.blocks.get(b.id)?.rev ?? b.rev) })))
-      if (!res) return
-      // Tables are not in the undo history, so undo would not bring them back.
-      const undoable = !bs.some((b) => b.type === 'table')
-      toast(t('blocksDeleted', { n: bs.length }), undoable ? { label: t('undo'), run: () => void undoRef.current('undo') } : undefined)
+    confirmDelete(bs.map((b) => b.id), () => {
+      if (bs.some((b) => b.id === editingRef.current?.id)) setEdit(null)
+      // After any edit still being sent (a drag ends the edit), based on what it produced.
+      void serial(async () => {
+        const cur = stateRef.current
+        const res = await run(bs.map((b) => ({ op: 'delete', block_id: b.id, base_rev: baseFor(b.id, cur?.blocks.get(b.id)?.rev ?? b.rev) })))
+        if (!res) return
+        // Tables are not in the undo history, so undo would not bring them back.
+        const undoable = !bs.some((b) => b.type === 'table')
+        toast(t('blocksDeleted', { n: bs.length }), undoable ? { label: t('undo'), run: () => void undoRef.current('undo') } : undefined)
+      })
     })
     return true
-  }, [run, setEdit, toast, t, serial, baseFor])
+  }, [run, setEdit, toast, t, serial, baseFor, confirmDelete])
 
   const duplicate = useCallback((b: Block) => {
     if (b.type === 'paper' || b.type === 'table') return
@@ -1261,7 +1359,8 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
       }
       if (modKey(e) && e.shiftKey && e.key.toLowerCase() === 'h') {
         e.preventDefault()
-        layout.setDrawer(!layout.drawer)
+        if (layout.drawer && (layout.panel === 'history' || readOnlyVersion)) layout.setDrawer(false)
+        else layout.openPanel('history')
         return
       }
       if (!field && modKey(e) && (e.key.toLowerCase() === 'z' || (!e.metaKey && e.key.toLowerCase() === 'y'))) {
@@ -1309,7 +1408,7 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [saveVersion, undo, layout, live, deleteBlock, deleteBlocks, moveBlocks, startEdit, duplicate, setSelected])
+  }, [saveVersion, undo, layout, live, deleteBlock, deleteBlocks, moveBlocks, startEdit, duplicate, setSelected, readOnlyVersion])
   const selectionRef = useRef(selection)
   selectionRef.current = selection
   const focusId = normalize(live, selection)?.focus
@@ -1333,7 +1432,9 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
       document.querySelector(`.blk[data-block-id="${id}"]`)?.scrollIntoView({ block: 'center' })
       markRecent([id])
     }, 30)
-  }, [state, markRecent])
+    // a version opened from a comment of a deleted block shows that block
+    if (readOnlyVersion) setCFocus(id)
+  }, [state, markRecent, readOnlyVersion])
 
   // A new child paper opens with its title ready for typing.
   const titleFocused = useRef(false)
@@ -1350,6 +1451,8 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
   const canEdit = !readOnlyVersion && !!paper && !paper.deleted_at && !paper.job_id
   const owner = paper?.created_by.user_id === me.user.id
   const isHome = !!view?.is_home
+  // The browser tab shows the title as the page shows it, untitled included.
+  useDocumentTitle(paper ? title.trim() || t('untitled') : undefined)
   // An item is in its database: in the tree (its breadcrumbs go through
   // the database), but it is never moved, unfiled or made private.
   const item = !!paper?.database_id
@@ -1362,6 +1465,96 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
   const isHTML = paper?.kind === 'html'
   const htmlPage = isHTML ? live.find((b) => b.type === 'html_page') : undefined
   const external = workspace?.sandbox?.external_resources ?? false
+
+  // ---- comments ----
+  // The in-browser demo has no comments to write.
+  const canComment = canEdit && !isDemo
+  const setWriting = useCallback((w: Writing | null) => {
+    setWritingState(w)
+    if (w) {
+      setCTab('open')
+      setActiveComment(null)
+      layout.openPanel('comments')
+    }
+  }, [layout])
+  const tabOf = (id: string) => {
+    const th = threadsRef.current?.find((x) => x.first.id === id)
+    return th?.place === 'block_deleted' ? 'deleted' : th?.first.resolved_at ? 'resolved' : 'open'
+  }
+  /** A range or a count in the body was pressed: the comments open on it. */
+  const pickInBody = useCallback((id: string) => {
+    setActiveComment(id)
+    setCTab(tabOf(id))
+    layout.openPanel('comments')
+  }, [layout])
+  /** A comment was chosen in the panel: the body shows its range (on a phone the panel closes). */
+  const pickInPanel = useCallback((id: string) => {
+    setActiveComment(id)
+    const th = threadsRef.current?.find((x) => x.first.id === id)
+    if (window.innerWidth <= PHONE_W) layout.setDrawer(false)
+    window.setTimeout(() => {
+      const el = document.querySelector(`.cmt[data-comment-id="${id}"]`) ?? document.querySelector(`.blk[data-block-id="${th?.first.block_id ?? ''}"]`)
+        ?? document.querySelector(`.blk[data-block-id="${stateRef.current?.blocks.get(th?.first.block_id ?? '')?.parent_id ?? ''}"]`)
+      el?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    }, 30)
+  }, [layout])
+  const openCounts = useMemo(() => (threads && state ? blockCounts(threads, state.blocks) : new Map<string, number>()), [threads, state])
+  const openTotal = useMemo(() => (threads ?? []).filter(isOpen).length, [threads])
+  const marksOpen = useMemo(() => new Set((threads ?? []).filter((x) => isOpen(x) && x.place === 'range').map((x) => x.first.id)), [threads])
+  const commentMarks: CommentMarks = useMemo(() => ({ open: marksOpen, active: activeComment, onPick: pickInBody }), [marksOpen, activeComment, pickInBody])
+  const onFound = useCallback((found: Record<string, boolean>) => setHtmlFound((m) => {
+    const next = new Map(m)
+    let changed = false
+    for (const [k, v] of Object.entries(found)) if (next.get(k) !== v) { next.set(k, v); changed = true }
+    return changed ? next : m
+  }), [])
+  /** What the frame of an html or svg block, or of an HTML paper, shows of comments. */
+  const frameFor = useCallback((b: Block | undefined): FrameComments | undefined => {
+    if (!b || readOnlyVersion) return undefined
+    const list = (threads ?? []).filter((x) => isOpen(x) && x.first.block_id === b.id && x.first.selector).map((x) => ({ id: x.first.id, selector: x.first.selector as CommentSelector }))
+    return {
+      list, active: activeComment, canWrite: canComment, onPick: pickInBody, onFound,
+      onComment: (sel) => setWriting({ blockId: b.id, quote: sel.exact, selector: sel }),
+    }
+  }, [threads, activeComment, canComment, pickInBody, onFound, readOnlyVersion, setWriting])
+  const postComment = useCallback(async (body: string): Promise<boolean> => {
+    const w = cWriting
+    if (!w) return false
+    const res = await serial(async () => {
+      const id = await realId(w.blockId)
+      if (!id) return null
+      const ops: Op[] = []
+      if (w.draft) {
+        const b = stateRef.current?.blocks.get(id)
+        if (!b) return null
+        // the text the range was chosen in, as it was sent; otherwise the batch conflicts
+        const base = b.content === w.draft.base ? b.rev : w.draft.rev
+        ops.push({ op: 'update', block_id: id, content: w.draft.content.split(`{comment=${DRAFT_COMMENT}}`).join('{comment=ref:c1}'), base_rev: baseFor(id, base) })
+      }
+      ops.push({ op: 'insert_comment', ref: 'c1', block_id: id, body, selector: w.selector })
+      return run(ops, { record: false })
+    })
+    if (!res) return false
+    setWritingState(null)
+    const id = res.refs?.c1
+    if (id) setActiveComment(id)
+    return true
+  }, [cWriting, serial, realId, run, baseFor])
+  const blockComments: BlockComments | undefined = useMemo(() => {
+    if (readOnlyVersion) return { marks: { open: new Set() }, counts: new Map(), draft: null, onBadge: () => undefined, onDraft: null, frame: () => undefined, focus: cFocus }
+    return {
+      marks: commentMarks,
+      counts: openCounts,
+      draft: cWriting?.draft ? { blockId: cWriting.blockId, content: cWriting.draft.content } : null,
+      onBadge: (blockId) => {
+        const s = stateRef.current
+        const th = (threadsRef.current ?? []).find((x) => isOpen(x) && (x.first.block_id === blockId || s?.blocks.get(x.first.block_id ?? '')?.parent_id === blockId))
+        if (th) pickInBody(th.first.id)
+      },
+      onDraft: canComment ? (b, d) => setWriting({ blockId: b.id, quote: d.quote, draft: { ...d, rev: b.rev } }) : null,
+      frame: frameFor,
+    }
+  }, [readOnlyVersion, cFocus, commentMarks, openCounts, cWriting, canComment, frameFor, pickInBody, setWriting])
 
   // The add line and everything below it continue the paper: an empty last paragraph is reused.
   const addRef = useRef<HTMLDivElement>(null)
@@ -1547,6 +1740,7 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
       isHTML
         ? { label: t('openHtml'), icon: '↗', disabled: !htmlPage?.props.attachment_id, onSelect: () => { if (htmlPage?.props.attachment_id) window.open(api.htmlURL(ws, paperId, htmlPage.props.attachment_id), '_blank', 'noopener,noreferrer') } }
         : { label: t('exportMarkdown'), icon: '⇩', onSelect: () => { window.location.href = api.markdownURL(ws, paperId) } },
+      ...(isHTML && canComment && htmlPage ? [{ label: t('addComment'), icon: '💬', onSelect: () => setWriting({ blockId: htmlPage.id, quote: '', page: true }) }] : []),
       { label: t('print'), icon: '⎙', onSelect: () => void print() },
       { label: t('latestVersion'), icon: 'v', disabled: !paper.version_number, onSelect: () => navigate(`${base}/latest`) },
       '-',
@@ -1599,6 +1793,7 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
         const anchor = document.querySelector<HTMLElement>(`.blk[data-block-id="${b.id}"] .hdl`)
         if (anchor) setSlash({ blockId: b.id, mode: 'insert', anchor, query: '', filter: '', from: 0, to: 0, rect: anchor.getBoundingClientRect(), active: 0 })
       } },
+      ...(canComment && b.type !== 'table' && b.type !== 'paper' ? [{ label: t('addComment'), icon: '💬', onSelect: () => setWriting({ blockId: b.id, quote: '' }) }] : []),
       ...(text ? ['-' as const, { head: t('turnInto') }, ...TURN_INTO.map((c) => ({
         label: t(c.label), icon: c.icon,
         onSelect: () => turnInto(b, c),
@@ -1635,9 +1830,13 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
   const canSave = canEdit && changed && conn === 'open'
   const syncState = failed ? 'fail' : conn !== 'open' ? 'off' : sending > 0 ? 'busy' : ''
   const marks = readOnlyVersion || (showChanges && !readOnlyVersion) ? diffMarks?.marks : undefined
+  // The drawer shows the history or the comments; a version shows no comments.
+  const commentsShown = layout.drawer && layout.panel === 'comments' && !readOnlyVersion
+  const historyShown = layout.drawer && !commentsShown
 
   const ctx: BlockContext | null = state ? {
     ws, state, canEdit, editing, conflict, recent, numbers, selected: selSet, menuFor: blockMenu?.block.id ?? null, marks, slashOpen: !!slash && slash.mode === 'type', external, version: readOnlyVersion,
+    comments: blockComments,
     actions: {
       startEdit, setDraft, setDraftProps, finishEdit, split, join, arrowOut, indent, pasteLines, pasteImage, pickImage, run: runOk,
       openBlockMenu: (b, anchor) => setBlockMenu({ block: b, anchor }), startDrag, resolveConflict,
@@ -1706,7 +1905,13 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
                   <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden><path d="M12 3.5l2.6 5.3 5.9.9-4.25 4.1 1 5.8L12 16.9l-5.25 2.7 1-5.8L3.5 9.7l5.9-.9z" fill={favorite ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" /></svg>
                 </button>
               )}
-              <button type="button" className={`iconbtn${layout.drawer ? ' on' : ''}`} aria-label={t('history')} title={`${t('history')} (${MOD_LABEL}⇧H)`} onClick={() => layout.setDrawer(!layout.drawer)}>🕘</button>
+              {!readOnlyVersion && (
+                <button type="button" className={`iconbtn cbtn${commentsShown ? ' on' : ''}`} aria-label={openTotal ? `${t('comments')} ${openTotal}` : t('comments')} title={t('comments')}
+                  onClick={() => (commentsShown ? layout.setDrawer(false) : layout.openPanel('comments'))}>
+                  💬{openTotal > 0 && <span className="cnum" aria-hidden>{openTotal}</span>}
+                </button>
+              )}
+              <button type="button" className={`iconbtn${historyShown ? ' on' : ''}`} aria-label={t('history')} title={`${t('history')} (${MOD_LABEL}⇧H)`} onClick={() => (historyShown ? layout.setDrawer(false) : layout.openPanel('history'))}>🕘</button>
               <button type="button" className="iconbtn" aria-label={t('more')} aria-haspopup="menu" onClick={(e) => setPageMenu(e.currentTarget)}>⋯</button>
             </div>
           )}
@@ -1826,12 +2031,17 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
           </div>
           {state && paper && isHTML && (
             <HtmlPage ws={ws} paperId={paperId} attachmentId={htmlPage?.props.attachment_id} title={paper.title || t('untitled')} external={external}
-              databases={htmlPage?.props.databases} connect={canEdit} />
+              databases={htmlPage?.props.databases} connect={canEdit} comments={frameFor(htmlPage)} />
           )}
         </div>
       </section>
-      {layout.drawer && paper && (
+      {historyShown && paper && (
         <HistoryDrawer base={base} versions={versions} viewing={shown?.number} counts={counts} showChanges={showChanges} onShowChanges={setShowChanges} onClose={() => layout.setDrawer(false)} />
+      )}
+      {commentsShown && paper && state && (
+        <CommentsDrawer threads={threads} failed={commentsFailed} onRetry={() => void loadComments()} blocks={state.blocks} base={base} tab={cTab} onTab={setCTab}
+          active={activeComment} onSelect={pickInPanel} target={cWriting} onPost={postComment} onCancel={() => setWritingState(null)} me={me} canWrite={canComment}
+          run={runOk} htmlFound={htmlFound} onClose={() => { layout.setDrawer(false); setWritingState(null) }} />
       )}
 
       <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden onChange={(e) => {
@@ -1928,6 +2138,12 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
       {dialog?.kind === 'trashOther' && (
         <Modal title={t('trashNotOwner')} onClose={() => setDialog(null)} actions={[{ label: t('cancel') }, { label: t('archiveInstead'), kind: 'primary', onClick: () => void doPaper(() => api.archive(ws, paperId, true, true), t('archivedDone')) }]}>
           <p>{t('trashNotOwnerBody')}</p>
+        </Modal>
+      )}
+      {dialog?.kind === 'deleteComments' && (
+        <Modal title={dialog.blocks > 1 ? t('deleteBlocksWithComments', { b: dialog.blocks, n: dialog.comments }) : t('deleteWithComments', { n: dialog.comments })} onClose={() => setDialog(null)}
+          actions={[{ label: t('cancel') }, { label: t('commentDelete'), kind: 'danger solid', onClick: dialog.run }]}>
+          <p>{t('deleteCommentsBody')}</p>
         </Modal>
       )}
       {dialog?.kind === 'cellBusy' && (
