@@ -289,6 +289,35 @@ func TestCommentListOrderAndReads(t *testing.T) {
 	gt.Equal(t, ids, []model.CommentID{early.ID, again.ID, late.ID, deleted.ID})
 }
 
+func TestCommentListOfCells(t *testing.T) {
+	e := newEnv(t)
+	alice := e.user(t, "alice")
+	paper := e.child(t, alice, wsA, "", "Doc")
+	res := e.apply(t, alice, wsA, paper.ID, usecase.Op{Kind: usecase.OpInsert, Type: ptr(model.BlockTable), Cells: [][]string{{"a", "b"}, {"c", "d"}}})
+	cell := map[string]*model.Block{}
+	for _, b := range res.Blocks[1:] {
+		cell[b.Content] = b
+	}
+	// written from the last cell to the first, so creation time does not give the order
+	var want []model.CommentID
+	for _, text := range []string{"d", "c", "b", "a"} {
+		e.clock.Advance(time.Minute)
+		want = append([]model.CommentID{e.apply(t, alice, wsA, paper.ID, commentOp(cell[text].ID, "on "+text)).Comments[0].ID}, want...)
+	}
+
+	// cells are listed by row, then column; the tables of commented cells
+	// take a second batch read of blocks
+	e.count.reset()
+	list := gt.R1(e.uc.ListComments(context.Background(), alice, wsA, paper.ID)).NoError(t)
+	gt.Equal(t, e.count.commentReads("ListComments"), 1)
+	gt.Equal(t, e.count.commentReads("GetBlocks"), 2)
+	var ids []model.CommentID
+	for _, c := range list {
+		ids = append(ids, c.ID)
+	}
+	gt.Equal(t, ids, want)
+}
+
 func TestCommentBatchReads(t *testing.T) {
 	e := newEnv(t)
 	alice := e.user(t, "alice")
