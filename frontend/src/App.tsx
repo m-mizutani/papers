@@ -24,6 +24,10 @@ import { readPref, setLang, writePref } from './utils/prefs'
 export interface Layout {
   drawer: boolean
   setDrawer: (open: boolean) => void
+  /** What the drawer shows: the history or the comments (they share its place). */
+  panel: 'history' | 'comments'
+  /** Opens the drawer on a panel. */
+  openPanel: (panel: 'history' | 'comments') => void
   toggleSidebar: () => void
 }
 
@@ -65,6 +69,7 @@ function Shell({ me, workspaces, loaded, onSignOut }: { me: Me; workspaces: Work
   const [palette, setPalette] = useState(false)
   const [help, setHelp] = useState(false)
   const [drawer, setDrawer] = useState(() => readPref('drawer') === '1')
+  const [panel, setPanel] = useState<'history' | 'comments'>(() => (readPref('panel') === 'comments' ? 'comments' : 'history'))
   const [sbHidden, setSbHidden] = useState(false)
   const [sbMobile, setSbMobile] = useState(false)
   const location = useLocation()
@@ -84,8 +89,10 @@ function Shell({ me, workspaces, loaded, onSignOut }: { me: Me; workspaces: Work
   const layout: Layout = useMemo(() => ({
     drawer,
     setDrawer: (open: boolean) => { setDrawer(open); writePref('drawer', open ? '1' : '0') },
+    panel,
+    openPanel: (p: 'history' | 'comments') => { setPanel(p); writePref('panel', p); setDrawer(true); writePref('drawer', '1') },
     toggleSidebar: () => (window.innerWidth <= 860 ? setSbMobile((v) => !v) : setSbHidden((v) => !v)),
-  }), [drawer])
+  }), [drawer, panel])
 
   const create = useCallback(async (input: { parent?: string; visibility?: 'private' }) => {
     try {
@@ -121,7 +128,7 @@ function Shell({ me, workspaces, loaded, onSignOut }: { me: Me; workspaces: Work
     { label: t('newPaper'), icon: '＋', run: () => void create({}) },
     { label: t('newPrivate'), icon: '🔒', run: () => void create({ visibility: 'private' }) },
     { label: t('papers'), icon: '☰', run: () => navigate(`/ws/${ws}/papers`) },
-    ...(paperId ? [{ label: t('history'), icon: '🕘', run: () => layout.setDrawer(true) }] : []),
+    ...(paperId ? [{ label: t('history'), icon: '🕘', run: () => layout.openPanel('history') }] : []),
     { label: t('trash'), icon: '🗑', run: () => navigate(`/ws/${ws}/trash`) },
     { label: t('settings'), icon: '⚙', run: () => navigate('/settings') },
     { label: t('allWorkspaces'), icon: '▦', run: () => navigate('/workspaces') },

@@ -1,0 +1,8 @@
+{
+  "batches": [
+    [
+      {"op": "insert_comment", "block_id": "html_page", "body": "Which release do these figures come from?", "selector": {"exact": "The figures are made up.", "prefix": "ned document an AI agent wrote. ", "suffix": "\n  \n  \n    Items done", "position": 103}},
+      {"op": "insert_comment", "block_id": "html_page", "body": "Add the date of the freeze to the title."}
+    ]
+  ]
+}

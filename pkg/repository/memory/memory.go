@@ -39,6 +39,7 @@ type paperData struct {
 	attachments map[model.AttachmentID]*model.Attachment
 	search      map[model.BlockID]*model.SearchEntry
 	values      map[model.PropertyID]*model.PropertyValue
+	comments    map[model.CommentID]*model.Comment
 }
 
 func newPaperData(p *model.Paper) *paperData {
@@ -50,6 +51,7 @@ func newPaperData(p *model.Paper) *paperData {
 		attachments: map[model.AttachmentID]*model.Attachment{},
 		search:      map[model.BlockID]*model.SearchEntry{},
 		values:      map[model.PropertyID]*model.PropertyValue{},
+		comments:    map[model.CommentID]*model.Comment{},
 	}
 }
 

@@ -1,10 +1,11 @@
 // The twin of pkg/domain/markup: inline Markdown (bold, italic, strike,
 // code, links), colour spans [text]{.red} / [text]{.bg-yellow} and
-// mentions of users [@name]{user=ID}. Both
+// mentions of users [@name]{user=ID} and the ranges comments name
+// [text]{comment=ID}. Both
 // implementations run testdata/markup/cases.json, so the editor writes the
 // same canonical strings the server stores.
 
-export type Kind = 'text' | 'bold' | 'italic' | 'strike' | 'code' | 'link' | 'span' | 'mention'
+export type Kind = 'text' | 'bold' | 'italic' | 'strike' | 'code' | 'link' | 'span' | 'mention' | 'comment'
 
 export interface MNode {
   kind: Kind
@@ -16,6 +17,8 @@ export interface MNode {
   /** mention: the user's ID and the name written with it (without "@"). */
   user_id?: string
   name?: string
+  /** comment: the ID of the comment whose range this is. */
+  comment_id?: string
 }
 
 /** Whether id looks like a papers ID (22 characters of base62); the markup does not check that the user exists. */
@@ -34,6 +37,14 @@ function mentionNode(label: string, attrs: string): MNode | undefined {
   if (name.startsWith('@')) name = name.slice(1)
   if (name.trim() === '' || /[\n\r]/.test(name)) return undefined
   return { kind: 'mention', user_id: id, name }
+}
+
+function commentNode(attrs: string): MNode | undefined {
+  const fields = attrs.split(/\s+/).filter(Boolean)
+  if (fields.length !== 1 || !fields[0]?.startsWith('comment=')) return undefined
+  const id = fields[0].slice('comment='.length)
+  if (!validUserId(id)) return undefined
+  return { kind: 'comment', comment_id: id }
 }
 
 export const PALETTE = ['gray', 'brown', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'red'] as const
@@ -213,6 +224,14 @@ class Parser {
           if (s[j + 1] === '{') {
             const k = s.indexOf('}', j + 2)
             if (k >= 0) {
+              const cm = commentNode(s.slice(j + 2, k))
+              if (cm) {
+                flush()
+                cm.children = this.parse(label)
+                out.push(cm)
+                i = k + 1
+                continue
+              }
               const m = mentionNode(label, s.slice(j + 2, k))
               if (m) {
                 flush()
@@ -265,6 +284,7 @@ class Parser {
 function sameFormat(a: MNode, b: MNode): boolean {
   if (a.kind === 'link') return a.url === b.url
   if (a.kind === 'span') return (a.color ?? '') === (b.color ?? '') && (a.bg ?? '') === (b.bg ?? '')
+  if (a.kind === 'comment') return a.comment_id === b.comment_id
   return true
 }
 
@@ -302,7 +322,7 @@ export function merge(nodes: MNode[]): MNode[] {
       }
       const flat: MNode[] = []
       for (const c of n.children) {
-        if (c.kind === n.kind && n.kind !== 'link' && n.kind !== 'span') flat.push(...(c.children ?? []))
+        if (c.kind === n.kind && n.kind !== 'link' && n.kind !== 'span' && n.kind !== 'comment') flat.push(...(c.children ?? []))
         else flat.push(c)
       }
       n.children = appendNodes([], flat)
@@ -317,7 +337,129 @@ export function parse(src: string): MNode[] {
   const p = new Parser()
   const nodes = p.parse(src)
   if (p.err) throw p.err
-  return merge(nodes)
+  return normalizeNodes(nodes)
+}
+
+const hasComment = (nodes: MNode[]): boolean => nodes.some((n) => n.kind === 'comment' || hasComment(n.children ?? []))
+
+/**
+ * The canonical form of parsed nodes: formatting merged, comments outermost
+ * (the lowest ID outside), and emphasis that a comment cut keeps its spaces
+ * outside its delimiters. The twin of normalizeNodes in Go.
+ */
+export function normalizeNodes(nodes: MNode[]): MNode[] {
+  const merged = merge(nodes)
+  if (!hasComment(merged)) return merged
+  return merge(trimEmphasis(liftComments(merged)))
+}
+
+interface Piece { ids: string[]; node: MNode }
+
+function withId(ids: string[], id: string): string[] {
+  if (ids.includes(id)) return ids
+  return [...ids, id].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+}
+
+const sameIds = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i])
+
+function splitComments(nodes: MNode[], ids: string[]): Piece[] {
+  const out: Piece[] = []
+  for (const n of nodes) {
+    if (n.kind === 'comment') {
+      out.push(...splitComments(n.children ?? [], withId(ids, n.comment_id ?? '')))
+    } else if (n.kind !== 'text' && n.kind !== 'code' && n.kind !== 'mention') {
+      const inner = splitComments(n.children ?? [], ids)
+      for (let i = 0; i < inner.length;) {
+        let j = i + 1
+        while (j < inner.length && sameIds((inner[j] as Piece).ids, (inner[i] as Piece).ids)) j++
+        out.push({ ids: (inner[i] as Piece).ids, node: { ...n, children: inner.slice(i, j).map((p) => p.node) } })
+        i = j
+      }
+    } else {
+      out.push({ ids, node: n })
+    }
+  }
+  return out
+}
+
+function buildComments(pieces: Piece[], depth: number): MNode[] {
+  const out: MNode[] = []
+  for (let i = 0; i < pieces.length;) {
+    const p = pieces[i] as Piece
+    const id = p.ids[depth]
+    if (id === undefined) {
+      out.push(p.node)
+      i++
+      continue
+    }
+    let j = i
+    while (j < pieces.length && (pieces[j] as Piece).ids[depth] === id) j++
+    out.push({ kind: 'comment', comment_id: id, children: buildComments(pieces.slice(i, j), depth + 1) })
+    i = j
+  }
+  return out
+}
+
+function liftComments(nodes: MNode[]): MNode[] {
+  return buildComments(splitComments(nodes, []), 0)
+}
+
+function trimEmphasis(nodes: MNode[]): MNode[] {
+  const out: MNode[] = []
+  for (const n of nodes) {
+    if (n.children) n.children = trimEmphasis(n.children)
+    const kids = n.children ?? []
+    if ((n.kind !== 'bold' && n.kind !== 'italic' && n.kind !== 'strike') || kids.length === 0) {
+      out.push(n)
+      continue
+    }
+    let lead = ''
+    let trail = ''
+    const first = kids[0] as MNode
+    if (first.kind === 'text') {
+      const t = (first.text ?? '').replace(/^\s+/u, '')
+      lead = (first.text ?? '').slice(0, (first.text ?? '').length - t.length)
+      first.text = t
+    }
+    const last = kids[kids.length - 1] as MNode
+    if (last.kind === 'text') {
+      const t = (last.text ?? '').replace(/\s+$/u, '')
+      trail = (last.text ?? '').slice(t.length)
+      last.text = t
+    }
+    if (lead) out.push({ kind: 'text', text: lead })
+    out.push(n)
+    if (trail) out.push({ kind: 'text', text: trail })
+  }
+  return out
+}
+
+/** One comment's range in a block's text: its ID and the plain text of its spans. */
+export interface CommentRange { id: string; text: string }
+
+/** The comments src names, in the order their first span appears. */
+export function commentRanges(src: string): CommentRange[] {
+  if (!src.includes('comment=')) return []
+  let nodes: MNode[]
+  try {
+    nodes = parse(src)
+  } catch {
+    return []
+  }
+  const out: CommentRange[] = []
+  const walkNodes = (ns: MNode[]) => {
+    for (const n of ns) {
+      if (n.kind === 'comment') {
+        const text = plainOf(n.children ?? [])
+        const found = out.find((r) => r.id === n.comment_id)
+        if (found) found.text += text
+        else out.push({ id: n.comment_id ?? '', text })
+      }
+      walkNodes(n.children ?? [])
+    }
+  }
+  walkNodes(nodes)
+  return out
 }
 
 function escapeText(s: string): string {
@@ -377,6 +519,9 @@ export function render(nodes: MNode[]): string {
         out += `[${render(n.children ?? [])}]{${cls}}`
         break
       }
+      case 'comment':
+        out += `[${render(n.children ?? [])}]{comment=${n.comment_id ?? ''}}`
+        break
       case 'mention':
         out += `[@${(n.name ?? '').replace(/[\\[\]`]/g, (c) => `\\${c}`)}]{user=${n.user_id ?? ''}}`
         break
@@ -396,7 +541,9 @@ export function plainText(src: string): string {
   } catch {
     return src
   }
-  const walk = (ns: MNode[]): string =>
-    ns.map((n) => (n.kind === 'text' || n.kind === 'code' ? (n.text ?? '') : n.kind === 'mention' ? `@${n.name ?? ''}` : walk(n.children ?? []))).join('')
-  return walk(nodes)
+  return plainOf(nodes)
+}
+
+function plainOf(ns: MNode[]): string {
+  return ns.map((n) => (n.kind === 'text' || n.kind === 'code' ? (n.text ?? '') : n.kind === 'mention' ? `@${n.name ?? ''}` : plainOf(n.children ?? []))).join('')
 }

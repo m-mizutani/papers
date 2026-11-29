@@ -1,0 +1,23 @@
+{
+  "batches": [
+    [
+      {"op": "update", "block_id": "text:Every write changes the current state at once", "content": "Every write changes [the current state]{comment=ref:state} at once; there is no draft."},
+      {"op": "insert_comment", "ref": "state", "block_id": "text:Every write changes the current state at once", "body": "Does this include what AI agents write through MCP?"},
+      {"op": "insert_comment", "reply_to": "ref:state", "body": "Yes: agents send the same batches as people. [@Alex Chen]{user=0Ud2lz0GcCaMILz7tUH0us} can show you how to connect one."},
+      {"op": "update", "block_id": "text:There are no locks", "content": "There are no locks: [anyone may edit any block]{comment=ref:locks} at any time."},
+      {"op": "insert_comment", "ref": "locks", "block_id": "text:There are no locks", "body": "What stops two people from overwriting each other?"},
+      {"op": "update", "block_id": "text:Press / at the start of an empty block", "content": "Press `/` at the start of an empty block to [pick a block type]{comment=ref:slash}."},
+      {"op": "insert_comment", "ref": "slash", "block_id": "text:Press / at the start of an empty block", "body": "Can the menu be filtered by typing?"},
+      {"op": "insert_comment", "reply_to": "ref:slash", "body": "Yes, type after the / to narrow the list."},
+      {"op": "insert_comment", "block_id": "text:# Replace the data of a Firestore database", "body": "Run this against a test project first: it deletes every document."},
+      {"op": "insert", "ref": "draft", "type": "paragraph", "after": "text:Press Save version", "content": "Draft: ask legal about the wording of the sample notice."},
+      {"op": "insert_comment", "ref": "legal", "block_id": "ref:draft", "body": "Legal is fine with the wording; this line can go."}
+    ],
+    [
+      {"op": "update", "block_id": "text:There are no locks", "content": "There are no locks: every block can be edited at any time."},
+      {"op": "insert_comment", "reply_to": "id:locks", "body": "Revisions do: the second write becomes a conflict, as the line above says."},
+      {"op": "resolve_comment", "comment_id": "id:slash", "resolved": true},
+      {"op": "delete", "block_id": "id:draft"}
+    ]
+  ]
+}

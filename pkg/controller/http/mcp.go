@@ -65,7 +65,19 @@ Databases (tables of papers, like Notion databases)
   {"op":"add_element","property":"<id>|ref:p1","value":"Doing","color":"blue","ref":"e1"}  update_element {property, element, value?, color?}  move_element {property, element, after}  delete_element {property, element}
   {"op":"insert_item","title":"...","set":{"<property id>":"<value>"},"ref":"i1"}  {"op":"set_values","item":"<id>","set":{"<property id>":"ref:e1","<multi id>":["<element id>"],"<date id>":"2026-12-10","<text id>":"...","<person id>":[{"user_id":"<user id>","name":"..."}],"<id>":null}}  move_item {item, after}  set_title {title}  set_icon {icon}
   Create an element and use it in one batch through its ref. null or "" clears a value. Colors: gray brown orange yellow green blue purple pink red.
-- Item bodies, titles and versions are written as for any paper (papers_write / papers_save_version on the item). A version of an item includes its property values.`
+- Item bodies, titles and versions are written as for any paper (papers_write / papers_save_version on the item). A version of an item includes its property values.
+
+Comments (on blocks; not in versions, not searched)
+- Read them with papers_list_comments. A first comment belongs to one block; replies answer a first comment (one level). place says where a first comment stands: range (its text is marked in the block), removed (the marked text was deleted; quote shows what it was), html (a range in an HTML document, found when people view it), block (the whole block) or block_deleted (the block is gone; block_text is its text, version the latest version that still has it).
+- Comment with ops in papers_write, in the same batch as block ops if you like (no base_rev; the last write wins):
+  {"op":"insert_comment","block_id":"<id>|ref:n1","body":"...","ref":"c1"}  a first comment; body is inline markup with mentions ([@name]{user=<id>}) and line breaks.
+  {"op":"insert_comment","reply_to":"<comment id>|ref:c1","body":"..."}  a reply.
+  {"op":"update_comment","comment_id":"...","body":"..."}  {"op":"delete_comment","comment_id":"..."}  only for comments you (or your user) wrote; deleting a first comment deletes its replies.
+  {"op":"resolve_comment","comment_id":"...","resolved":true|false}
+- To comment on a range of text in a markup block, mark the text in the block's content with [text]{comment=ref:c1} in an update, and send insert_comment with ref c1 and the same block_id in the same batch; the server puts in the comment's id. When you rewrite a block's content, keep the [text]{comment=<id>} marks you want to keep: dropping a mark means its text was deleted (the comment shows as removed). Marks naming unknown comments are removed.
+- Tables and paper blocks take no comments (comment on a cell, or inside the child). code, divider and mermaid take whole-block comments only.
+- On an html_page, html or svg block, name a range of the text people see with selector {"exact":"<the text>","prefix":"<up to 32 characters before it>","suffix":"<up to 32 after>","position":<where exact starts in the shown text>} on insert_comment. The shown text is the document's text nodes under body in order, outside script, style, template and noscript.
+- Deleting a block with comments keeps them under Deleted with the block's text; papers_write then returns comments_on_deleted_blocks (block_id, count). Tell the user when that happens.`
 
 func (s *Server) mcpHandler() http.Handler {
 	server := mcp.NewServer(&mcp.Implementation{Name: mcpServerName, Version: mcpServerVersion}, &mcp.ServerOptions{Instructions: mcpInstructions})
@@ -359,6 +371,23 @@ type mcpWriteOut struct {
 	// with the URLs where people open them.
 	ChildPapers []mcpChildPaper  `json:"child_papers,omitempty"`
 	Items       []mcpCreatedItem `json:"items,omitempty"`
+	// Comments are the comments the batch made or changed, and
+	// DeletedComments those it removed.
+	Comments        []*model.Comment  `json:"comments,omitempty"`
+	DeletedComments []model.CommentID `json:"deleted_comments,omitempty"`
+	// CommentsOnDeletedBlocks counts the first comments left on blocks the
+	// batch deleted; CommentsNote says so in words.
+	CommentsOnDeletedBlocks []usecase.DeletedBlockComments `json:"comments_on_deleted_blocks,omitempty"`
+	CommentsNote            string                         `json:"comments_note,omitempty"`
+}
+
+type mcpListCommentsIn struct {
+	WorkspaceID model.WorkspaceID `json:"workspace_id" jsonschema:"workspace id"`
+	PaperID     string            `json:"paper_id" jsonschema:"paper id or path"`
+}
+
+type mcpListCommentsOut struct {
+	Comments []*usecase.CommentView `json:"comments"`
 }
 
 type mcpSaveIn struct {
@@ -548,7 +577,7 @@ func (s *Server) registerMCPTools(server *mcp.Server) {
 			return mcpCreateOut{ID: q.ID, Title: q.Title, Icon: q.Icon, Status: q.Status(), Version: q.VersionNumber, Private: q.IsPrivate(), URL: s.paperURL(in.WorkspaceID, q.ID, "")}, nil
 		})
 
-	addTool(server, "papers_write", "Apply ops to a paper atomically (see papers_guide; an HTML paper takes set_html, set_title and set_icon). Fails with a conflict when a block changed since your base_rev. Does not save a version.",
+	addTool(server, "papers_write", "Apply ops to a paper atomically (see papers_guide; an HTML paper takes set_html, set_title, set_icon and the comment ops). Comments: insert_comment, update_comment, delete_comment, resolve_comment; mark a commented range in a block's content with [text]{comment=ID} and keep the marks when rewriting it. Fails with a conflict when a block changed since your base_rev. Does not save a version.",
 		func(ctx context.Context, p *model.Principal, in mcpWriteIn) (mcpWriteOut, error) {
 			q, err := s.uc.ResolvePaper(ctx, p, in.WorkspaceID, in.Paper)
 			if err != nil {
@@ -575,7 +604,25 @@ func (s *Server) registerMCPTools(server *mcp.Server) {
 			if res.Version != nil {
 				out.Version = &res.Version.Number
 			}
+			out.Comments, out.DeletedComments = res.Comments, res.DeletedComments
+			if len(res.CommentsOnDeletedBlocks) > 0 {
+				out.CommentsOnDeletedBlocks = res.CommentsOnDeletedBlocks
+				out.CommentsNote = "Comments remain on the deleted blocks; people find them under Deleted in the comments panel, with the text of each block."
+			}
 			return out, nil
+		})
+
+	addTool(server, "papers_list_comments", "List a paper's comments: each first comment (with its block, place, quote and selector) followed by its replies, in the order of the blocks; comments of deleted blocks last.",
+		func(ctx context.Context, p *model.Principal, in mcpListCommentsIn) (mcpListCommentsOut, error) {
+			q, err := s.uc.ResolvePaper(ctx, p, in.WorkspaceID, in.PaperID)
+			if err != nil {
+				return mcpListCommentsOut{}, err
+			}
+			list, err := s.uc.ListComments(ctx, p, in.WorkspaceID, q.ID)
+			if err != nil {
+				return mcpListCommentsOut{}, err
+			}
+			return mcpListCommentsOut{Comments: list}, nil
 		})
 
 	addTool(server, "papers_save_version", "Save the paper's current state as its next version (v1 makes a draft canonical). Nothing happens when nothing changed since the latest version.",

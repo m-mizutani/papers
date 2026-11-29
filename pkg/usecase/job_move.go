@@ -8,6 +8,7 @@ import (
 	"github.com/m-mizutani/goerr/v2"
 
 	"github.com/m-mizutani/papers/pkg/domain/interfaces"
+	"github.com/m-mizutani/papers/pkg/domain/markup"
 	"github.com/m-mizutani/papers/pkg/domain/model"
 )
 
@@ -200,6 +201,16 @@ func (s *moveSource) revs() func(id model.BlockID, rev int64, inVersion bool) in
 	}
 }
 
+// withoutComments drops the comment spans of a copied block's text,
+// keeping the text: comments stay behind on a move across workspaces
+// (model.md D25).
+func withoutComments(t model.BlockType, content string) string {
+	if !t.UsesMarkup() {
+		return content
+	}
+	return markup.MapComments(content, func(string) string { return "" })
+}
+
 func (s *moveSource) mapProps(j *model.Job, props model.BlockProps) model.BlockProps {
 	if props.PaperID != "" {
 		props.PaperID = copyPaperID(j, props.PaperID)
@@ -321,6 +332,7 @@ func (u *UseCases) copyStep(ctx context.Context, j *model.Job) error {
 					cb.ParentID = copyBlockID(j, b.ParentID)
 				}
 				cb.Props = src.mapProps(j, b.Props)
+				cb.Content = withoutComments(b.Type, b.Content)
 				cb.Rev = revOf(b.ID, b.Rev, false)
 				if err := tx.PutBlock(cb); err != nil {
 					return goerr.Wrap(err, "failed to write copied block")
@@ -337,7 +349,7 @@ func (u *UseCases) copyStep(ctx context.Context, j *model.Job) error {
 		err := u.repo.RunTx(ctx, dst, func(tx interfaces.Tx) error {
 			for _, vb := range part {
 				s := src.snaps[vb.Ref()]
-				cs := &model.BlockSnapshot{BlockID: copyBlockID(j, vb.BlockID), Rev: revOf(vb.BlockID, vb.Rev, true), Type: s.Type, Content: s.Content, Props: src.mapProps(j, s.Props)}
+				cs := &model.BlockSnapshot{BlockID: copyBlockID(j, vb.BlockID), Rev: revOf(vb.BlockID, vb.Rev, true), Type: s.Type, Content: withoutComments(s.Type, s.Content), Props: src.mapProps(j, s.Props)}
 				if err := tx.PutSnapshot(it.CopyID, cs); err != nil {
 					return goerr.Wrap(err, "failed to write copied snapshot")
 				}

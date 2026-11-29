@@ -87,8 +87,8 @@ type PaperRepository interface {
 	// ListTrashedBefore lists papers whose DeletedAt is before t.
 	ListTrashedBefore(ctx context.Context, ws model.WorkspaceID, t time.Time) ([]*model.Paper, error)
 	// PurgePaper removes a paper and everything under it: blocks, versions,
-	// snapshots, events, property values, search entries and attachment
-	// metadata.
+	// snapshots, events, comments, property values, search entries and
+	// attachment metadata.
 	PurgePaper(ctx context.Context, ws model.WorkspaceID, id model.PaperID) error
 
 	GetBlocks(ctx context.Context, ws model.WorkspaceID, paper model.PaperID, ids []model.BlockID) ([]*model.Block, error)
@@ -104,6 +104,10 @@ type PaperRepository interface {
 	ListVersions(ctx context.Context, ws model.WorkspaceID, paper model.PaperID, before, limit int) ([]*model.Version, error)
 	GetVersion(ctx context.Context, ws model.WorkspaceID, paper model.PaperID, number int) (*model.Version, error)
 	GetSnapshots(ctx context.Context, ws model.WorkspaceID, paper model.PaperID, refs []model.SnapshotRef) ([]*model.BlockSnapshot, error)
+
+	// ListComments reads every comment of a paper (first comments and
+	// replies) in one query, in no particular order.
+	ListComments(ctx context.Context, ws model.WorkspaceID, paper model.PaperID) ([]*model.Comment, error)
 
 	// GetPropertyValues reads property values by (item, property) in one
 	// round trip. Missing ones are omitted.
@@ -148,6 +152,15 @@ type Tx interface {
 	PutVersion(v *model.Version) error
 	GetSnapshots(paper model.PaperID, refs []model.SnapshotRef) ([]*model.BlockSnapshot, error)
 	PutSnapshot(paper model.PaperID, s *model.BlockSnapshot) error
+
+	// GetComments reads comments by ID in one round trip. Missing ones are
+	// omitted.
+	GetComments(paper model.PaperID, ids []model.CommentID) ([]*model.Comment, error)
+	// ListCommentsOfBlocks lists the first comments whose BlockID is any
+	// of blocks.
+	ListCommentsOfBlocks(paper model.PaperID, blocks []model.BlockID) ([]*model.Comment, error)
+	PutComment(c *model.Comment) error
+	DeleteComment(paper model.PaperID, id model.CommentID) error
 
 	// GetPropertyValues reads property values by (item, property).
 	GetPropertyValues(refs []model.PropertyValueRef) ([]*model.PropertyValue, error)

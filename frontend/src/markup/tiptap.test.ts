@@ -38,3 +38,30 @@ describe('editor document conversion', () => {
     expect(toDoc('[a]{.neon}').content[0]?.content?.[0]).toEqual({ type: 'text', text: '[a]{.neon}' })
   })
 })
+
+describe('comment ranges in the editor document', () => {
+  const a = '1aCommentAAAAAAAAAAAAA'
+  const b = '1bCommentBBBBBBBBBBBBB'
+
+  it('keeps a comment range through the editor document (T7)', () => {
+    const src = `Confirm the [**rollback plan**]{comment=${a}} today`
+    const doc = toDoc(src)
+    expect(doc.content[0]?.content).toContainEqual({ type: 'text', text: 'rollback plan', marks: [{ type: 'comment', attrs: { id: a } }, { type: 'bold' }] })
+    expect(fromDoc(doc)).toBe(src)
+  })
+
+  it('keeps two overlapping ranges (T7)', () => {
+    const src = `[goes ]{comment=${b}}[[live at]{comment=${b}}]{comment=${a}}[ 10:00]{comment=${b}}`
+    expect(fromDoc(toDoc(src))).toBe(src)
+  })
+
+  it('writes a range being written with its ref', () => {
+    const doc = toDoc('plan A or plan B')
+    doc.content[0] = { type: 'paragraph', content: [
+      { type: 'text', text: 'plan A or ' },
+      { type: 'text', text: 'plan', marks: [{ type: 'comment', attrs: { id: 'ref:c1' } }] },
+      { type: 'text', text: ' B' },
+    ] }
+    expect(fromDoc(doc)).toBe('plan A or [plan]{comment=ref:c1} B')
+  })
+})

@@ -1,12 +1,13 @@
-import { merge, parse, render, type MNode } from './markup'
+import { normalizeNodes, parse, render, type MNode } from './markup'
 
 // Conversion between the stored markup and the editor's document (one
 // paragraph of text runs with marks). The editor edits one block at a time
 // (D11); the markup string stays the stored form.
 
 export interface PMMark {
-  type: 'bold' | 'italic' | 'strike' | 'code' | 'link' | 'color' | 'bg'
-  attrs?: { href?: string; color?: string }
+  type: 'bold' | 'italic' | 'strike' | 'code' | 'link' | 'color' | 'bg' | 'comment'
+  /** comment: `id` is the comment's ID (or `ref:name` while it is being written). */
+  attrs?: { href?: string; color?: string; id?: string }
 }
 
 export interface PMText {
@@ -63,6 +64,9 @@ function walk(nodes: MNode[], marks: PMMark[], out: PMInline[]) {
       case 'link':
         walk(n.children ?? [], [...marks, { type: 'link', attrs: { href: n.url ?? '' } }], out)
         break
+      case 'comment':
+        walk(n.children ?? [], [...marks, { type: 'comment', attrs: { id: n.comment_id ?? '' } }], out)
+        break
       case 'span': {
         const m = [...marks]
         if (n.color) m.push({ type: 'color', attrs: { color: n.color } })
@@ -100,6 +104,8 @@ function wrap(leaf: MNode, marks: PMMark[]): MNode {
   if (color || bg) n = { kind: 'span', color, bg, children: [n] }
   const link = has('link')?.attrs?.href
   if (link) n = { kind: 'link', url: link, children: [n] }
+  const comments = marks.filter((m) => m.type === 'comment').map((m) => m.attrs?.id ?? '').filter(Boolean).sort().reverse()
+  for (const id of comments) n = { kind: 'comment', comment_id: id, children: [n] }
   return n
 }
 
@@ -122,5 +128,5 @@ export function fromDoc(doc: PMDoc): string {
       nodes.push(wrap(code ? { kind: 'code', text: c.text } : { kind: 'text', text: c.text }, marks))
     }
   })
-  return render(merge(nodes))
+  return render(normalizeNodes(nodes))
 }

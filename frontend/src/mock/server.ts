@@ -489,6 +489,8 @@ export function handle(method: string, url: URL, body: unknown): { status: numbe
         return ok({ blocks, next: '', papers: childRefs(blocks) })
       }
       if (rest === '/children') return ok({ papers: kidsOf(d) })
+      // The demo has no comments (they need the server).
+      if (rest === '/comments') return ok({ comments: [] })
       if (rest === '/ops') return ok(apply(d, human(ME), (b.ops ?? []) as Op[], !!b.force))
       if (rest === '/status') {
         const latest = d.versions.at(-1)

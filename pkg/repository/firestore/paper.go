@@ -195,7 +195,7 @@ func (r *Repository) PurgePaper(ctx context.Context, ws model.WorkspaceID, id mo
 	if err != nil {
 		return err
 	}
-	for _, col := range []string{colBlocks, colVersions, colSnapshots, colEvents, colAttachments, colProperties} {
+	for _, col := range []string{colBlocks, colVersions, colSnapshots, colEvents, colComments, colAttachments, colProperties} {
 		got, err := doc.Collection(col).DocumentRefs(ctx).GetAll()
 		if err != nil {
 			return goerr.Wrap(err, "failed to list documents", goerr.V("collection", col))
@@ -364,6 +364,8 @@ type fsTx struct {
 	// values and valueDeletes are staged writes of property values.
 	values       map[model.PropertyValueRef]*model.PropertyValue
 	valueDeletes map[model.PropertyValueRef]bool
+	// comments are staged comment writes; nil marks a deletion.
+	comments map[commentKey]*model.Comment
 }
 
 func (t *fsTx) GetPaper(id model.PaperID) (*model.Paper, error) {
@@ -784,6 +786,9 @@ func (t *fsTx) flush() error {
 			return goerr.Wrap(err, "failed to stage event")
 		}
 	}
+	if err := t.flushComments(); err != nil {
+		return err
+	}
 	return t.flushJobs()
 }
 
@@ -801,6 +806,7 @@ func (r *Repository) RunTx(ctx context.Context, ws model.WorkspaceID, fn func(tx
 			items:        map[model.JobID]map[model.PaperID]*model.JobItem{},
 			values:       map[model.PropertyValueRef]*model.PropertyValue{},
 			valueDeletes: map[model.PropertyValueRef]bool{},
+			comments:     map[commentKey]*model.Comment{},
 		}
 		if err := fn(t); err != nil {
 			return err
