@@ -304,6 +304,14 @@ func TestCommentBatchReads(t *testing.T) {
 	e.apply(t, alice, wsA, paper.ID, para("plain"))
 	gt.Equal(t, e.count.commentReads("Tx.GetComments"), 0)
 	_ = res
+
+	// deleting two first comments in one batch lists the paper's comments once
+	second := e.apply(t, alice, wsA, paper.ID, usecase.Op{Kind: usecase.OpInsertComment, Ref: "c2", BlockID: b.ID, Body: ptr("Whole block")}).Comments[0]
+	e.count.reset()
+	e.apply(t, alice, wsA, paper.ID,
+		usecase.Op{Kind: usecase.OpDeleteComment, CommentID: id},
+		usecase.Op{Kind: usecase.OpDeleteComment, CommentID: second.ID})
+	gt.Equal(t, e.count.commentReads("ListComments"), 1)
 }
 
 func TestRepliesAndResolve(t *testing.T) {

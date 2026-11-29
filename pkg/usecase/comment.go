@@ -167,15 +167,17 @@ func (u *UseCases) ListComments(ctx context.Context, p *model.Principal, ws mode
 		if t == nil {
 			return "", "", ""
 		}
+		// The order key and the ID are kept apart by a byte below every
+		// character of an order key, so a shorter key sorts first.
 		row, col := "", ""
 		for _, l := range t.Props.Rows {
 			if l.ID == b.Props.RowID {
-				row = l.Order + string(l.ID)
+				row = l.Order + "\x00" + string(l.ID)
 			}
 		}
 		for _, l := range t.Props.Cols {
 			if l.ID == b.Props.ColID {
-				col = l.Order + string(l.ID)
+				col = l.Order + "\x00" + string(l.ID)
 			}
 		}
 		return t.Order, row, col
@@ -241,6 +243,9 @@ type commentState struct {
 	// changed lists the comments to write and report, in order.
 	changed []model.CommentID
 	deleted []model.CommentID
+	// stored is the paper's comments as listed once per batch, for the
+	// replies of the first comments it deletes (nil: not listed yet).
+	stored []*model.Comment
 }
 
 func newCommentState() *commentState {
@@ -488,12 +493,15 @@ func (a *applier) deleteComment(op Op) error {
 		// transaction, like other reads of the batch that are not about
 		// revisions; a reply written at the same moment is left without
 		// its first comment and lists leave it out.
-		stored, err := a.u.repo.ListComments(a.ctx, a.paper.WorkspaceID, a.paper.ID)
-		if err != nil {
-			return goerr.Wrap(err, "failed to list replies", goerr.V("comment_id", c.ID))
+		if a.comments.stored == nil {
+			stored, err := a.u.repo.ListComments(a.ctx, a.paper.WorkspaceID, a.paper.ID)
+			if err != nil {
+				return goerr.Wrap(err, "failed to list replies", goerr.V("comment_id", c.ID))
+			}
+			a.comments.stored = append([]*model.Comment{}, stored...)
 		}
 		var replies []model.CommentID
-		for _, r := range stored {
+		for _, r := range a.comments.stored {
 			if r.ReplyTo == c.ID {
 				replies = append(replies, r.ID)
 			}
