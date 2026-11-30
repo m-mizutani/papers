@@ -3,7 +3,8 @@ import { defineConfig, devices } from '@playwright/test'
 
 // End-to-end tests run the real server (in-memory storage, sign-in off,
 // the example workspaces) with the built UI embedded, and drive it in
-// Chromium. Build the UI first (`pnpm build`). PAPERS_BIN runs a prebuilt
+// Chromium, as a desktop browser and as a phone (the mobile project runs
+// e2e/mobile.spec.ts). Build the UI first (`pnpm build`). PAPERS_BIN runs a prebuilt
 // server binary instead of `go run`. A second server on the next port runs
 // in anonymous mode for e2e/anonymous.spec.ts (see ANONYMOUS_URL).
 const port = Number(process.env.E2E_PORT ?? 18090)
@@ -29,10 +30,21 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium',
+      testIgnore: /mobile\.spec\.ts$/,
       use: {
         ...devices['Desktop Chrome'],
         locale: 'en-US',
         // A locally installed Chrome is used when CHROME_PATH is set.
+        launchOptions: process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {},
+      },
+    },
+    {
+      // A phone: touch, no hover, 412px wide (e2e/mobile.spec.ts only).
+      name: 'mobile',
+      testMatch: /mobile\.spec\.ts$/,
+      use: {
+        ...devices['Pixel 7'],
+        locale: 'en-US',
         launchOptions: process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {},
       },
     },

@@ -17,6 +17,7 @@ import { WorkspacesPage } from './pages/WorkspacesPage'
 import { Modal } from './ui/Modal'
 import { ToastProvider, useToast } from './ui/Toast'
 import { MOD_LABEL, modKey } from './utils/keyboard'
+import { initialDrawer, isNarrow } from './utils/layout'
 import { loginPath } from './utils/login'
 import { readPref, setLang, writePref } from './utils/prefs'
 import { USER_CHANGED, browserTimeZone, setUserTimeZone } from './utils/timezone'
@@ -69,7 +70,7 @@ function Shell({ me, workspaces, loaded, onSignOut }: { me: Me; workspaces: Work
   const [view, setView] = useState<PaperView>()
   const [palette, setPalette] = useState(false)
   const [help, setHelp] = useState(false)
-  const [drawer, setDrawer] = useState(() => readPref('drawer') === '1')
+  const [drawer, setDrawer] = useState(() => initialDrawer(readPref('drawer'), window.innerWidth))
   const [panel, setPanel] = useState<'history' | 'comments'>(() => (readPref('panel') === 'comments' ? 'comments' : 'history'))
   const [sbHidden, setSbHidden] = useState(false)
   const [sbMobile, setSbMobile] = useState(false)
@@ -89,10 +90,20 @@ function Shell({ me, workspaces, loaded, onSignOut }: { me: Me; workspaces: Work
   const onChanged = useCallback(() => setVersion((v) => v + 1), [])
   const layout: Layout = useMemo(() => ({
     drawer,
-    setDrawer: (open: boolean) => { setDrawer(open); writePref('drawer', open ? '1' : '0') },
+    // On a phone the panel covers the paper, so whether it is open is not
+    // kept: it starts closed on every load and on every other paper.
+    setDrawer: (open: boolean) => {
+      setDrawer(open)
+      if (!isNarrow(window.innerWidth)) writePref('drawer', open ? '1' : '0')
+    },
     panel,
-    openPanel: (p: 'history' | 'comments') => { setPanel(p); writePref('panel', p); setDrawer(true); writePref('drawer', '1') },
-    toggleSidebar: () => (window.innerWidth <= 860 ? setSbMobile((v) => !v) : setSbHidden((v) => !v)),
+    openPanel: (p: 'history' | 'comments') => {
+      setPanel(p)
+      writePref('panel', p)
+      setDrawer(true)
+      if (!isNarrow(window.innerWidth)) writePref('drawer', '1')
+    },
+    toggleSidebar: () => (isNarrow(window.innerWidth) ? setSbMobile((v) => !v) : setSbHidden((v) => !v)),
   }), [drawer, panel])
 
   const create = useCallback(async (input: { parent?: string; visibility?: 'private' }) => {
@@ -123,6 +134,11 @@ function Shell({ me, workspaces, loaded, onSignOut }: { me: Me; workspaces: Work
   }, [layout])
 
   const paperId = paperMatch?.params.paper
+  // On a phone another paper opens with the panel closed (a version of the
+  // same paper keeps it open).
+  useEffect(() => {
+    if (isNarrow(window.innerWidth)) setDrawer(false)
+  }, [paperId])
   const expand = useMemo(() => new Set(view && view.paper.id === paperId ? (view.path ?? []).map((p) => p.id) : []), [view, paperId])
   const under = view && view.paper.id === paperId && view.paper.visibility === 'public' && !view.is_home && (view.paper.parent_id || view.paper.database_id) ? { id: view.paper.id, title: view.paper.title } : undefined
   const commands: Command[] = [
@@ -148,6 +164,7 @@ function Shell({ me, workspaces, loaded, onSignOut }: { me: Me; workspaces: Work
           onSearch={() => setPalette(true)} onNew={() => void create({})} onNewInside={(parent) => void create({ parent })} onSignOut={onSignOut} onChanged={onChanged} />
       )}
       <div className="sb-scrim" onClick={() => setSbMobile(false)} />
+      {showDrawer && <div className="drawer-scrim" onClick={() => layout.setDrawer(false)} />}
       <Routes>
         <Route path="/ws/:ws" element={loaded && workspace ? <PaperRoute me={me} workspaces={workspaces} sidebar={sidebar} onChanged={onChanged} layout={layout} onView={setView} home /> : null} />
         <Route path="/ws/:ws/p/:paper" element={<PaperRoute me={me} workspaces={workspaces} sidebar={sidebar} onChanged={onChanged} layout={layout} onView={setView} />} />

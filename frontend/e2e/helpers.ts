@@ -152,3 +152,22 @@ export async function drag(page: Page, from: Locator, to: { x: number; y: number
   await page.mouse.move(to.x, to.y, { steps: 10 })
   await page.mouse.up()
 }
+
+/**
+ * Drags with a finger from one point to another, in small steps: touch
+ * events through the DevTools protocol, which the browser turns into pointer
+ * events with pointerType "touch" (Playwright has no touch drag of its own).
+ */
+export async function touchDrag(page: Page, from: { x: number; y: number }, to: { x: number; y: number }, steps = 12): Promise<void> {
+  const cdp = await page.context().newCDPSession(page)
+  try {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [from] })
+    for (let i = 1; i <= steps; i++) {
+      const point = { x: from.x + ((to.x - from.x) * i) / steps, y: from.y + ((to.y - from.y) * i) / steps }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [point] })
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  } finally {
+    await cdp.detach()
+  }
+}

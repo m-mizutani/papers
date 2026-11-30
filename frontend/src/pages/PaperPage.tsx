@@ -46,6 +46,8 @@ import type { Layout } from '../App'
 import { NO_AUTOFILL } from '../utils/autofill'
 import { useAutoHeight } from '../utils/autoHeight'
 import { useDocumentTitle } from '../utils/documentTitle'
+import { isNarrow } from '../utils/layout'
+import { SelectionBar, type SelectionActions } from '../components/SelectionBar'
 
 const RECENT_MS = 1400
 const PRESENCE_REFRESH_MS = 30000
@@ -207,8 +209,12 @@ type Dialog =
 /** A comment being written: on a range of text (draft), in an HTML document (selector), or on a whole block. */
 type Writing = CommentTarget & { draft?: CommentDraft & { rev: number }; selector?: CommentSelector }
 
-const PHONE_W = 860
 const COMMENT_RELOAD_MS = 400
+
+/** The deepest a list item is indented (Tab, the block menu). */
+const MAX_INDENT = 6
+/** The block types that are indented. */
+const INDENTED = new Set<BlockType>(['bulleted_list_item', 'numbered_list_item', 'todo'])
 
 export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onChanged, layout, onView, onKind }: {
   ws: string
@@ -938,7 +944,7 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
   const indent = useCallback((shift: boolean) => {
     const ed = editingRef.current
     if (!ed) return
-    const next = Math.max(0, Math.min(6, (ed.props.indent ?? 0) + (shift ? -1 : 1)))
+    const next = Math.max(0, Math.min(MAX_INDENT, (ed.props.indent ?? 0) + (shift ? -1 : 1)))
     setEdit({ ...ed, props: { ...ed.props, indent: next } })
     void flushEdit()
   }, [flushEdit, setEdit])
@@ -1224,7 +1230,8 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
     confirmDelete([b.id], () => {
       if (editingRef.current?.id === b.id) setEdit(null)
       void run([{ op: 'delete', block_id: b.id, base_rev: b.rev }]).then((res) => {
-        if (res) toast(t('blockDeleted'), { label: t('undo'), run: () => void undoRef.current('undo') })
+        // Tables are not in the undo history, so undo would not bring them back.
+        if (res) toast(t('blockDeleted'), b.type === 'table' ? undefined : { label: t('undo'), run: () => void undoRef.current('undo') })
       })
     })
   }, [run, setEdit, toast, t, confirmDelete])
@@ -1262,6 +1269,18 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
     })
     return true
   }, [run, setEdit, toast, t, serial, baseFor, confirmDelete])
+
+  /** Deletes the selected blocks (Delete, or the selection bar) and selects the block after them. */
+  const removeSelected = useCallback((ids: string[]) => {
+    const lo = live.findIndex((x) => x.id === ids[0])
+    const hi = live.findIndex((x) => x.id === ids[ids.length - 1])
+    const next = live[hi + 1]?.id ?? live[lo - 1]?.id ?? null
+    const one = ids.length === 1 ? stateRef.current?.blocks.get(ids[0] ?? '') : undefined
+    if (one) {
+      setSelected(next)
+      deleteBlock(one)
+    } else if (deleteBlocks(ids)) setSelected(next)
+  }, [live, setSelected, deleteBlock, deleteBlocks])
 
   const duplicate = useCallback((b: Block) => {
     if (b.type === 'paper' || b.type === 'table') return
@@ -1496,13 +1515,7 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
       const idx = live.findIndex((x) => x.id === sel.focus)
       if (e.key === 'Backspace' || e.key === 'Delete') {
         e.preventDefault()
-        const lo = live.findIndex((x) => x.id === ids[0])
-        const hi = live.findIndex((x) => x.id === ids[ids.length - 1])
-        const next = live[hi + 1]?.id ?? live[lo - 1]?.id ?? null
-        if (b) {
-          setSelected(next)
-          deleteBlock(b)
-        } else if (deleteBlocks(ids)) setSelected(next)
+        removeSelected(ids)
       } else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && e.altKey) {
         e.preventDefault()
         moveBlocks(ids, e.key === 'ArrowUp' ? -1 : 1)
@@ -1526,7 +1539,7 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [saveVersion, undo, layout, live, deleteBlock, deleteBlocks, moveBlocks, startEdit, duplicate, setSelected, readOnlyVersion])
+  }, [saveVersion, undo, layout, live, removeSelected, moveBlocks, startEdit, duplicate, setSelected, readOnlyVersion])
   const selectionRef = useRef(selection)
   selectionRef.current = selection
   const focusId = normalize(live, selection)?.focus
@@ -1573,6 +1586,23 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
   // kept beside it in localStorage, so a paste of that same text in papers
   // inserts them as they were. Text selected inside a block, fields and
   // dialogs keep the browser's own clipboard.
+  /** What copying these blocks puts on the clipboard (Markdown) and keeps beside it (the blocks). */
+  const copiedOf = useCallback((ids: string[]): Copied | null => {
+    const s = stateRef.current
+    if (!s) return null
+    const bs = ids.flatMap((id) => {
+      const b = s.blocks.get(id)
+      return b ? [b] : []
+    })
+    const blocks = copyBlocks(bs, s.blocks.values())
+    const origin = window.location.origin
+    const markdown = toMarkdown(blocks, {
+      paper: (id) => `${origin}/ws/${ws}/p/${id}`,
+      attachment: (id) => `${origin}${api.attachmentURL(ws, paperId, id)}`,
+      title: (id) => s.children.get(id)?.title ?? '',
+    })
+    return { markdown, source: { ws, paper: paperId }, blocks }
+  }, [ws, paperId])
   useEffect(() => {
     const blocksOf = (e: ClipboardEvent): string[] => {
       const target = e.target as HTMLElement | null
@@ -1582,22 +1612,11 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
       return selectedIds(live, selectionRef.current)
     }
     const write = (e: ClipboardEvent, ids: string[]): boolean => {
-      const s = stateRef.current
-      if (!s || !e.clipboardData) return false
-      const bs = ids.flatMap((id) => {
-        const b = s.blocks.get(id)
-        return b ? [b] : []
-      })
-      const blocks = copyBlocks(bs, s.blocks.values())
-      const origin = window.location.origin
-      const markdown = toMarkdown(blocks, {
-        paper: (id) => `${origin}/ws/${ws}/p/${id}`,
-        attachment: (id) => `${origin}${api.attachmentURL(ws, paperId, id)}`,
-        title: (id) => s.children.get(id)?.title ?? '',
-      })
+      const copied = copiedOf(ids)
+      if (!copied || !e.clipboardData) return false
       e.preventDefault()
-      e.clipboardData.setData('text/plain', markdown)
-      saveCopy({ markdown, source: { ws, paper: paperId }, blocks })
+      e.clipboardData.setData('text/plain', copied.markdown)
+      saveCopy(copied)
       return true
     }
     const onCopy = (e: ClipboardEvent) => {
@@ -1650,7 +1669,64 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
       document.removeEventListener('cut', onCut)
       document.removeEventListener('paste', onPaste)
     }
-  }, [live, ws, paperId, canEdit, toast, t, deleteBlocks, setSelected, upload, pasteCopied, pasteLinesAt])
+  }, [live, canEdit, toast, t, deleteBlocks, setSelected, upload, pasteCopied, pasteLinesAt, copiedOf])
+  // The selection bar: what the keyboard does to selected blocks, for a
+  // touch screen (spec: phone support). The clipboard is written and read
+  // through navigator.clipboard, since a button press has no clipboard event.
+  const selectionActions: SelectionActions = {
+    copy: () => {
+      const ids = selIdsRef.current
+      const copied = copiedOf(ids)
+      if (!copied) return
+      // navigator.clipboard is missing outside a secure context (http on a LAN address)
+      if (!navigator.clipboard) {
+        toast(t('copyFailed'))
+        return
+      }
+      navigator.clipboard.writeText(copied.markdown).then(() => {
+        saveCopy(copied)
+        toast(ids.length === 1 ? t('blockCopied') : t('blocksCopied', { n: ids.length }))
+      }, () => toast(t('copyFailed')))
+    },
+    cut: () => {
+      const ids = selIdsRef.current
+      if (!canEdit || !ids.length || ids.some((id) => id.startsWith('tmp:'))) return
+      if (ids.some((id) => stateRef.current?.blocks.get(id)?.type === 'paper')) {
+        toast(t('childPapersInSelection'))
+        return
+      }
+      const copied = copiedOf(ids)
+      if (!copied) return
+      if (!navigator.clipboard) {
+        toast(t('copyFailed'))
+        return
+      }
+      navigator.clipboard.writeText(copied.markdown).then(() => {
+        saveCopy(copied)
+        removeSelected(ids)
+      }, () => toast(t('copyFailed')))
+    },
+    paste: () => {
+      const after = selIdsRef.current[selIdsRef.current.length - 1]
+      if (!after || !canEdit || after.startsWith('tmp:')) return
+      if (!navigator.clipboard) {
+        toast(t('pasteFailed'))
+        return
+      }
+      navigator.clipboard.readText().then((text) => {
+        const copied = matching(text)
+        if (copied) {
+          pasteCopied(copied, { after })
+          return
+        }
+        const lines = text.replace(/\r/g, '').split('\n').filter((l) => l.trim() !== '')
+        if (lines.length) pasteLinesAt(lines, { after })
+      }, () => toast(t('pasteFailed')))
+    },
+    move: (dir) => moveBlocks(selIdsRef.current, dir),
+    remove: () => removeSelected(selIdsRef.current),
+    clear: () => setSelected(null),
+  }
   const owner = paper?.created_by.user_id === me.user.id
   const isHome = !!view?.is_home
   // The browser tab shows the title as the page shows it, untitled included.
@@ -1693,7 +1769,7 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
   const pickInPanel = useCallback((id: string) => {
     setActiveComment(id)
     const th = threadsRef.current?.find((x) => x.first.id === id)
-    if (window.innerWidth <= PHONE_W) layout.setDrawer(false)
+    if (isNarrow(window.innerWidth)) layout.setDrawer(false)
     window.setTimeout(() => {
       const el = document.querySelector(`.cmt[data-comment-id="${id}"]`) ?? document.querySelector(`.blk[data-block-id="${th?.first.block_id ?? ''}"]`)
         ?? document.querySelector(`.blk[data-block-id="${stateRef.current?.blocks.get(th?.first.block_id ?? '')?.parent_id ?? ''}"]`)
@@ -1775,9 +1851,36 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
   // that starts in a block's text and leaves that block turns into selecting
   // blocks from it. A drag inside one block stays a text selection.
   const swallowClick = useRef(false)
+  // With blocks selected, a tap on a touch screen changes the selection
+  // instead of editing: on another block's text the range now ends there
+  // (as ⇧↑/⇧↓ do), on empty space the selection ends. The tap is decided
+  // on its click, so a press that turns into scrolling changes nothing; the
+  // tap waits here until then: the block it ends on ('' for none) and
+  // whether the click is taken from the page (a tap on a control ends the
+  // selection and still works).
+  const touchTap = useRef<{ id: string; keep: boolean } | null>(null)
+  const touchSelect = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!canEdit || isHTML || !state || !selectionRef.current) return
+    const el = e.target as HTMLElement
+    if (el.closest('.hdl, .cbadge')) return
+    const blockEl = el.closest<HTMLElement>('.blocks > .blk[data-block-id]')
+    const id = blockEl && el.closest('.bd') ? blockEl.dataset.blockId ?? '' : ''
+    if (!id && el.closest('.title-input, .meta, .banner, .props, a, input, textarea, select, button:not(.addline button)')) {
+      touchTap.current = { id: '', keep: true }
+      return
+    }
+    // no mousedown follows, so the block's editor does not open
+    e.preventDefault()
+    touchTap.current = { id, keep: false }
+  }
   const selSet = new Set(selIds)
   const rangeSelect = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || e.pointerType === 'touch' || !canEdit || isHTML || !state) return
+    touchTap.current = null
+    if (e.pointerType === 'touch') {
+      touchSelect(e)
+      return
+    }
+    if (e.button !== 0 || !canEdit || isHTML || !state) return
     const scroller = e.currentTarget
     const el = e.target as HTMLElement
     if (el.closest('.hdl')) return
@@ -1937,6 +2040,11 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
   const pageItems = (): MenuItem[] => {
     if (!paper) return []
     const items: MenuItem[] = [
+      ...(canEdit && !isHTML ? [
+        { label: t('undo'), icon: '↶', kbd: `${MOD_LABEL}Z`, onSelect: () => void undo('undo') },
+        { label: t('redo'), icon: '↷', kbd: `${MOD_LABEL}⇧Z`, onSelect: () => void undo('redo') },
+        '-' as const,
+      ] : []),
       { label: t('copyLink'), icon: '🔗', onSelect: () => void navigator.clipboard?.writeText(`${window.location.origin}${base}`).then(() => toast(t('copied')), () => undefined) },
       ...(canEdit ? [{ label: t('changeIcon'), icon: paperIcon(paper, workspace?.home_paper_id), onSelect: () => setIconPick(iconRef.current ?? document.body) }] : []),
       isHTML
@@ -1988,6 +2096,28 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
     void run([{ op: 'update', block_id: b.id, type: c.type, props: { ...c.props, indent: indent(b.props) }, content: b.content, base_rev: b.rev }])
   }
 
+  // Indenting from the block menu: what Tab and ⇧Tab do while editing a
+  // list item. The block being edited takes it through the edit, so the
+  // text being typed goes with it and the edit goes on.
+  const indentBlock = (b: Block, dir: -1 | 1) => {
+    const ed = editingRef.current
+    if (ed && ed.id === b.id && conflictRef.current?.blockId !== b.id) {
+      indent(dir < 0)
+      editorRef.current?.commands.focus()
+      return
+    }
+    const next = Math.max(0, Math.min(MAX_INDENT, (b.props.indent ?? 0) + dir))
+    void run([{ op: 'update', block_id: b.id, props: { ...b.props, indent: next }, base_rev: b.rev }])
+  }
+  const indentItems = (b: Block): MenuItem[] => {
+    const ed = editingRef.current
+    const level = (ed && ed.id === b.id ? ed.props.indent : b.props.indent) ?? 0
+    return [
+      { label: t('indent'), icon: '⇥', kbd: 'Tab', disabled: level >= MAX_INDENT, onSelect: () => indentBlock(b, 1) },
+      { label: t('outdent'), icon: '⇤', kbd: '⇧Tab', disabled: level <= 0, onSelect: () => indentBlock(b, -1) },
+    ]
+  }
+
   const blockItems = (b: Block): MenuItem[] => {
     const text = TEXT_TYPES.has(b.type)
     return [
@@ -1995,7 +2125,12 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
         const anchor = document.querySelector<HTMLElement>(`.blk[data-block-id="${b.id}"] .hdl`)
         if (anchor) setSlash({ blockId: b.id, mode: 'insert', anchor, query: '', filter: '', from: 0, to: 0, rect: anchor.getBoundingClientRect(), active: 0 })
       } },
+      { label: t('selectBlock'), icon: '☐', onSelect: () => {
+        finishEdit()
+        setSelected(b.id)
+      } },
       ...(canComment && b.type !== 'table' && b.type !== 'paper' ? [{ label: t('addComment'), icon: '💬', onSelect: () => setWriting({ blockId: b.id, quote: '' }) }] : []),
+      ...(INDENTED.has(editingRef.current?.id === b.id ? editingRef.current.type : b.type) ? ['-' as const, ...indentItems(b)] : []),
       ...(text ? ['-' as const, { head: t('turnInto') }, ...TURN_INTO.map((c) => ({
         label: t(c.label), icon: c.icon,
         onSelect: () => turnInto(b, c),
@@ -2121,7 +2256,18 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
         <div className="scroll" onScroll={(e) => setScrolled((e.target as HTMLElement).scrollTop > 4)}
           onMouseDown={(e) => { pressedEmpty.current = e.target === e.currentTarget || e.target === e.currentTarget.firstElementChild }}
           onPointerDown={rangeSelect}
+          // a press that turned into scrolling ends without a click
+          onPointerCancel={() => { touchTap.current = null }}
           onClickCapture={(e) => {
+            const tapped = touchTap.current
+            if (tapped !== null) {
+              touchTap.current = null
+              setSelection((cur) => (cur && tapped.id && live.some((b) => b.id === tapped.id) ? { anchor: cur.anchor, focus: tapped.id } : null))
+              if (tapped.keep) return
+              e.stopPropagation()
+              e.preventDefault()
+              return
+            }
             if (!swallowClick.current) return
             swallowClick.current = false
             e.stopPropagation()
@@ -2263,6 +2409,7 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
           } : undefined} />
       )}
       {blockMenu && <Menu anchor={blockMenu.anchor} items={blockItems(blockMenu.block)} onClose={() => setBlockMenu(null)} />}
+      {canEdit && !isHTML && state && selIds.length > 0 && <SelectionBar count={selIds.length} actions={selectionActions} />}
       {pageMenu && <Menu anchor={pageMenu} items={pageItems()} onClose={() => setPageMenu(null)} label={t('more')} />}
       {iconPick && paper && (
         <IconPicker anchor={iconPick} value={paper.icon ?? ''} onClose={() => setIconPick(null)} onPick={(icon) => {
