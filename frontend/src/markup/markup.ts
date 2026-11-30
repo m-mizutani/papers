@@ -547,3 +547,37 @@ export function plainText(src: string): string {
 function plainOf(ns: MNode[]): string {
   return ns.map((n) => (n.kind === 'text' || n.kind === 'code' ? (n.text ?? '') : n.kind === 'mention' ? `@${n.name ?? ''}` : plainOf(n.children ?? []))).join('')
 }
+
+function unwrap(nodes: MNode[], keep: (n: MNode) => boolean): MNode[] {
+  const out: MNode[] = []
+  for (const n of nodes) {
+    const children = n.children ? unwrap(n.children, keep) : undefined
+    if (keep(n)) out.push(children ? { ...n, children } : n)
+    else if (n.kind === 'mention') out.push({ kind: 'text', text: `@${n.name ?? ''}` })
+    else out.push(...(children ?? []))
+  }
+  return out
+}
+
+/** src without its comment ranges, keeping their text (a copy carries no comments). Markup that does not parse is returned as is. */
+export function withoutComments(src: string): string {
+  if (!src.includes('comment=')) return src
+  try {
+    return render(normalizeNodes(merge(unwrap(parse(src), (n) => n.kind !== 'comment'))))
+  } catch {
+    return src
+  }
+}
+
+/**
+ * src as standard Markdown, for reading outside papers: colour spans and
+ * comment ranges keep only their text and a mention becomes "@name".
+ * Markup that does not parse is returned as is.
+ */
+export function standardMarkdown(src: string): string {
+  try {
+    return render(merge(unwrap(parse(src), (n) => n.kind !== 'comment' && n.kind !== 'span' && n.kind !== 'mention')))
+  } catch {
+    return src
+  }
+}

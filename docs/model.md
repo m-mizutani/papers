@@ -914,7 +914,7 @@ If D10 allows colour, the plain text field where people type markup by hand will
 - **One block = one editor**. The page is not edited as a single document; the editor component's document holds only one block's contents.
 - **Writes are per block too**: on leaving a block (and when typing pauses for a while), the UI sends that block's `update` with the `Rev` from when editing started as the base revision. This only rewrites the current state and makes no version. Conflicts and editing presence (D3) are per block as well.
 - **Movements across blocks are papers operations**: Enter in the middle of a line is "update this block + insert a new block after it", Backspace at the start is "update the previous block + delete this one", and pasting several paragraphs is "a series of inserts". Each is sent as one batch.
-- **Selecting several blocks**: copying works. Colouring a selected range sends one batch of per-block updates. Deleting text across blocks is likewise split into per-block updates and deletes.
+- **Selecting several blocks**: copying, cutting and pasting work. The clipboard gets the blocks as standard Markdown, so pasting outside papers gives Markdown; pasting that same text in papers inserts the blocks as they were (types, props, tables), as new blocks with new IDs and without comments. Child papers are not pasted. Colouring a selected range sends one batch of per-block updates. Deleting text across blocks is likewise split into per-block updates and deletes.
 
 ### D15. Only the current state and explicitly saved versions (decided)
 

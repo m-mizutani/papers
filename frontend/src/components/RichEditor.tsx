@@ -249,7 +249,7 @@ function FormatBar({ editor, anchor, onComment }: { editor: TiptapEditor; anchor
   )
 }
 
-export function RichEditor({ value, onChange, onBlur, keys, placeholder, onPasteText, onPasteImage, caret = 'end', onSlash, onEditor, label, onComment, commentOpen }: {
+export function RichEditor({ value, onChange, onBlur, keys, placeholder, onPasteText, onPasteBlocks, onPasteImage, caret = 'end', onSlash, onEditor, label, onComment, commentOpen }: {
   value: string
   /** changed is false while the document equals the initial one. */
   onChange: (markup: string, changed: boolean) => void
@@ -258,6 +258,8 @@ export function RichEditor({ value, onChange, onBlur, keys, placeholder, onPaste
   placeholder?: string
   /** Several lines pasted: each becomes a block after this one. */
   onPasteText?: (lines: string[]) => void
+  /** Text copied as blocks in papers: answers true when it pasted them as blocks. */
+  onPasteBlocks?: (text: string) => boolean
   onPasteImage?: (file: File) => void
   caret?: Caret
   /** "/" typed at the start or after a space opens the block menu. */
@@ -273,8 +275,8 @@ export function RichEditor({ value, onChange, onBlur, keys, placeholder, onPaste
   const initial = useRef(JSON.stringify(toDoc(value)))
   const keysRef = useRef(keys)
   keysRef.current = keys
-  const pasteRef = useRef({ onPasteText, onPasteImage, onSlash })
-  pasteRef.current = { onPasteText, onPasteImage, onSlash }
+  const pasteRef = useRef({ onPasteText, onPasteBlocks, onPasteImage, onSlash })
+  pasteRef.current = { onPasteText, onPasteBlocks, onPasteImage, onSlash }
   const openRef = useRef(commentOpen)
   openRef.current = commentOpen
   const [selRect, setSelRect] = useState<DOMRect | null>(null)
@@ -439,6 +441,7 @@ export function RichEditor({ value, onChange, onBlur, keys, placeholder, onPaste
           return true
         }
         const text = event.clipboardData?.getData('text/plain') ?? ''
+        if (pasteRef.current.onPasteBlocks?.(text)) return true
         // A URL pasted over selected text links the text.
         const ed = editorRef.current
         if (ed && !ed.state.selection.empty && /^https?:\/\/\S+$/.test(text.trim())) {
