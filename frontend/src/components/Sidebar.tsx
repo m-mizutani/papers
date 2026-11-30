@@ -90,7 +90,7 @@ export function Sidebar({ me, workspaces, ws, data, current, expand, version, ac
     anchor,
     items: [
       { head: t('workspaces') },
-      ...workspaces.map((x) => ({ label: x.name, icon: x.emoji ?? '▦', desc: x.id === ws ? '✓' : undefined, onSelect: () => navigate(`/ws/${x.id}`) })),
+      ...workspaces.map((x) => ({ label: x.name, icon: x.emoji ?? '▦', checked: x.id === ws, onSelect: () => navigate(`/ws/${x.id}`) })),
       '-',
       { label: t('allWorkspaces'), icon: '▦', onSelect: () => navigate('/workspaces') },
     ],

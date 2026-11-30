@@ -462,6 +462,7 @@ body.selecting, body.selecting * { user-select: none; cursor: default; }
 .mi .mt { flex: 1; min-width: 0; }
 .mi .md { font-size: 12px; color: var(--fg-3); }
 .mi .mk2 { font-family: var(--font-code); font-size: var(--text-xs); color: var(--fg-3); }
+.mi .mck { flex: none; font-size: var(--text-sm); color: var(--accent); }
 .mi.danger { color: var(--danger); }
 .mi[disabled] { opacity: 0.45; cursor: default; }
 .msep { height: 1px; background: var(--line); margin: var(--sp-2) var(--sp-1); }
