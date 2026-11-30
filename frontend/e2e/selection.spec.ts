@@ -194,3 +194,25 @@ test('T82 a saved version shown read-only selects nothing', async ({ page, reque
   await expect(selected(page)).toHaveCount(0)
   await expect(page.locator('.blocks .hdl')).toHaveCount(0)
 })
+
+// spec: phone support. Select in the block menu, and the selection bar a
+// touch screen gets, which a mouse never sees.
+test('phone T14 Select in the block menu selects the block, and ⇧↓ extends it', async ({ page, request }) => {
+  const paper = await createPaper(request, { title: unique('Menu select'), markdown: SIX })
+  await openPaper(page, paper.id)
+  await blocks(page).nth(1).hover()
+  await blocks(page).nth(1).locator('.hdl').click()
+  await page.getByRole('menuitem', { name: msg('selectBlock'), exact: true }).click()
+  await expect(selected(page)).toHaveCount(1)
+  await page.keyboard.press('Shift+ArrowDown')
+  await expect(selected(page).locator('.txt')).toHaveText(['one', 'two'])
+})
+
+test('phone T22 with a mouse the selection bar is not shown', async ({ page, request }) => {
+  const paper = await createPaper(request, { title: unique('No bar'), markdown: SIX })
+  await openPaper(page, paper.id)
+  await marginDrag(page, 1, 2)
+  await expect(selected(page)).toHaveCount(2)
+  await expect(page.locator('.selbar')).toBeAttached()
+  await expect(page.getByRole('toolbar', { name: msg('selectionActions') })).toBeHidden()
+})

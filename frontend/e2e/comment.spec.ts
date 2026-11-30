@@ -238,3 +238,16 @@ test('T48 text selected in an HTML paper gets a comment, highlighted in the fram
   await ops(request, paper.id, [{ op: 'set_html', html: '<!doctype html><html><body><h1>Q4 launch report</h1><p>All tested.</p></body></html>', base_rev: doc.rev }])
   await expect(panel(page).locator('.cq.gone .lbl')).toHaveText(msg('commentNotFound'))
 })
+
+// spec: phone support. On a wide screen the panel stays as it was left.
+test('phone T5 on a wide screen the comments panel is open again after a reload', async ({ page, request }) => {
+  const paper = await createPaper(request, { title: unique('Wide panel'), markdown: 'body' })
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await openPaper(page, paper.id)
+  await commentsButton(page).click()
+  await expect(panel(page)).toBeVisible()
+  await page.reload()
+  await expect(panel(page)).toBeVisible()
+  await commentsButton(page).click()
+  await expect(panel(page)).toHaveCount(0)
+})

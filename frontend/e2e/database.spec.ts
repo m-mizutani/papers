@@ -171,3 +171,19 @@ test('T43 the toolbar filters and sorts, and the URL keeps them', async ({ page,
   await eventually(async () => rows(fresh).count(), (n) => n === 2, 'same rows')
   await fresh.close()
 })
+
+// spec: phone support. Only a phone fixes the width of the name column.
+test('phone T10 on a wide screen the name column is as wide as before', async ({ page, request }) => {
+  const db = await call<Paper>(request, 'POST', `/workspaces/${WS}/papers`, { title: unique('Wide names'), parent: await homeOf(request), kind: 'database' })
+  await call(request, 'POST', `/workspaces/${WS}/papers/${db.id}/ops`, { ops: [
+    { op: 'add_property', name: 'Status', property_type: 'select' },
+    { op: 'insert_item', title: 'Telemetry values cut to the limit still exceed it once the dropped count is appended' },
+  ] })
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await openPaper(page, db.id)
+  await expect(rows(page)).toHaveCount(1)
+  const box = await page.locator('.dbt th.tt').boundingBox()
+  if (!box) throw new Error('no name column')
+  expect(box.width).toBeGreaterThan(220)
+  await expect(page.locator('.dbt td.tt .vt').first()).toHaveCSS('white-space', 'nowrap')
+})
