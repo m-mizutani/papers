@@ -50,6 +50,8 @@ export interface BlockActions {
   arrowOut: (dir: 'up' | 'down') => void
   indent: (shift: boolean) => void
   pasteLines: (lines: string[]) => void
+  /** Text copied as blocks in papers: pastes those blocks and answers true. */
+  pasteBlocks: (text: string) => boolean
   pasteImage: (file: File) => void
   pickImage: (b: Block) => void
   run: (ops: import('../api/types').Op[]) => Promise<boolean>
@@ -188,6 +190,7 @@ function TextBody({ block, ctx }: { block: Block; ctx: BlockContext }) {
         slashKey: ctx.slashOpen ? ctx.actions.slashKey : undefined,
       }}
       onPasteText={type === 'image' ? undefined : ctx.actions.pasteLines}
+      onPasteBlocks={type === 'image' ? undefined : ctx.actions.pasteBlocks}
       onPasteImage={ctx.actions.pasteImage}
       onComment={cm?.onDraft ? (d) => cm.onDraft?.(block, d) : undefined}
       commentOpen={cm ? (id) => cm.marks.open.has(id) : undefined}

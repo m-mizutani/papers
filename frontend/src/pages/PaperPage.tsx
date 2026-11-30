@@ -27,6 +27,7 @@ import { MoveDialog } from '../components/MoveDialog'
 import type { Caret, Slash } from '../components/RichEditor'
 import { SlashMenu } from '../components/SlashMenu'
 import { detectShortcut } from '../components/shortcuts'
+import { MAX_PASTE_OPS, copyBlocks, forget as forgetCopy, matching, pasteBatch, pasteOps, save as saveCopy, toMarkdown, uploadsFor, type Copied } from '../editing/clipboard'
 import { History, type Snap, type Step } from '../editing/history'
 import { blockAt, dropAfter, moveOps, normalize, overlapping, selectedIds, stepAfter, type Selection, type Span } from '../editing/selection'
 import { ago, tParts, useTranslation } from '../i18n'
@@ -100,6 +101,28 @@ function orderAfter(blocks: Block[], after: string | undefined): string {
 function prevOf(blocks: Block[], id: string): string {
   const i = blocks.findIndex((b) => b.id === id)
   return i > 0 ? blocks[i - 1]?.id ?? '' : ''
+}
+
+const IMAGE_EXT: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/svg+xml': 'svg', 'image/avif': 'avif' }
+
+/** A file name for an image read back from an attachment. */
+function imageName(type: string): string {
+  return `image.${IMAGE_EXT[type] ?? 'png'}`
+}
+
+/** Lines pasted from outside papers as inserts, one block each, the first after `after` (spec R6). */
+function lineOps(lines: string[], after: string): { ops: Op[]; refs: string[] } {
+  const ops: Op[] = []
+  const refs: string[] = []
+  let prev = after
+  lines.forEach((line, i) => {
+    const conv = detectShortcut(line.trim())
+    const content = (conv ? conv.content : line).replace(/[*`[\\~]/g, (m) => `\\${m}`)
+    ops.push({ op: 'insert', ref: `p${i}`, type: conv?.type ?? 'paragraph', content: conv?.type === 'divider' ? '' : content, props: conv?.props ?? {}, after: prev })
+    refs.push(`p${i}`)
+    prev = `ref:p${i}`
+  })
+  return { ops, refs }
 }
 
 /** What one batch did, as steps the undo history can reverse. */
@@ -920,26 +943,121 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
     void flushEdit()
   }, [flushEdit, setEdit])
 
+  /** Sends a paste and selects the blocks it inserted. */
+  const sendPaste = useCallback(async (ops: Op[], refs: string[], session?: string): Promise<boolean> => {
+    if (ops.length > MAX_PASTE_OPS) {
+      toast(t('pasteTooMany', { max: MAX_PASTE_OPS }))
+      return false
+    }
+    const res = await run(ops, { session })
+    if (!res) return false
+    const ids = refs.flatMap((r) => (res.refs?.[r] ? [res.refs[r]] : []))
+    const first = ids[0]
+    const last = ids[ids.length - 1]
+    if (first && last) setSelection({ anchor: first, focus: last })
+    return true
+  }, [run, toast, t])
+
+  /** Lines pasted from outside papers, one block each, after `after` or the block being edited. */
+  const pasteLinesAt = useCallback((lines: string[], at: { after: string } | { edit: EditingState }) => {
+    void serial(async () => {
+      let edit: Op[] = []
+      let after: string
+      let session: string | undefined
+      if ('edit' in at) {
+        const id = await realId(at.edit.id)
+        if (!id) return
+        const ops = await opsFor(at.edit)
+        if (ops === null) return
+        edit = ops
+        after = id
+        session = at.edit.session
+      } else {
+        after = at.after
+      }
+      const { ops, refs } = lineOps(lines, after)
+      if (edit.length + ops.length > MAX_PASTE_OPS) {
+        toast(t('pasteTooMany', { max: MAX_PASTE_OPS }))
+        return
+      }
+      if ('edit' in at && editingRef.current?.session === at.edit.session) setEdit(null)
+      await sendPaste([...edit, ...ops], refs, session)
+    })
+  }, [realId, opsFor, setEdit, serial, sendPaste, toast, t])
+
   const pasteLines = useCallback((lines: string[]) => {
     const ed = editingRef.current
-    if (!ed) return
+    if (ed) pasteLinesAt(lines, { edit: ed })
+  }, [pasteLinesAt])
+
+  /**
+   * Blocks copied in papers, after `after` or the block being edited (an
+   * empty paragraph being edited is replaced). Images from another paper are
+   * uploaded to this one first; child papers are left out.
+   */
+  const pasteCopied = useCallback((copied: Copied, at: { after: string } | { edit: EditingState }) => {
     void serial(async () => {
-      const id = await realId(ed.id)
-      if (!id) return
-      const ops: Op[] = []
-      let after = id
-      lines.forEach((line, i) => {
-        const conv = detectShortcut(line.trim())
-        const content = (conv ? conv.content : line).replace(/[*`[\\~]/g, (m) => `\\${m}`)
-        ops.push({ op: 'insert', ref: `p${i}`, type: conv?.type ?? 'paragraph', content: conv?.type === 'divider' ? '' : content, props: conv?.props ?? {}, after })
-        after = `ref:p${i}`
-      })
-      const edit = await opsFor(ed)
-      if (edit === null) return
-      if (editingRef.current?.session === ed.session) setEdit(null)
-      await run([...edit, ...ops], { session: ed.session })
+      const target = { ws, paper: paperId }
+      // At most one insert per block that is not a child paper: refuse before uploading anything.
+      const most = pasteOps(copied, target, '', new Map(uploadsFor(copied, target).map((id) => [id, id]))).ops.length
+      if (most + ('edit' in at ? 1 : 0) > MAX_PASTE_OPS) {
+        toast(t('pasteTooMany', { max: MAX_PASTE_OPS }))
+        return
+      }
+      const uploaded = new Map<string, string>()
+      for (const id of uploadsFor(copied, target)) {
+        try {
+          const res = await fetch(api.attachmentURL(copied.source.ws, copied.source.paper, id), { credentials: 'same-origin' })
+          if (!res.ok) continue
+          const blob = await res.blob()
+          const att = await api.upload(ws, paperId, new File([blob], imageName(blob.type), { type: blob.type }))
+          uploaded.set(id, att.id)
+        } catch {
+          // Left out of the paste and counted in the toast below.
+        }
+      }
+      let ops: Op[]
+      let plan
+      let session: string | undefined
+      if ('edit' in at) {
+        // The edit as it is now: typing may have gone on while images uploaded.
+        const now = editingRef.current
+        const ed = now?.session === at.edit.session ? now : at.edit
+        const id = await realId(ed.id)
+        if (!id) return
+        plan = pasteOps(copied, target, id, uploaded)
+        if (plan.ops.length === 0) {
+          if (plan.childPapers) toast(t('childPapersNotPasted', { n: plan.childPapers }))
+          if (plan.images) toast(t('imagesNotPasted', { n: plan.images }))
+          return
+        }
+        const open = editingRef.current?.session === ed.session
+        // An edit that ended meanwhile has been sent: the paste only goes after its block.
+        const edit = open ? await opsFor(ed) : []
+        if (edit === null) return
+        ops = open ? pasteBatch(plan, edit, { id, type: ed.type, content: ed.draft, base_rev: baseFor(id, ed.base) }) : plan.ops
+        session = ed.session
+        if (open) setEdit(null)
+      } else {
+        plan = pasteOps(copied, target, at.after, uploaded)
+        ops = plan.ops
+      }
+      if (plan.childPapers) toast(t('childPapersNotPasted', { n: plan.childPapers }))
+      if (plan.images) toast(t('imagesNotPasted', { n: plan.images }))
+      if (plan.ops.length === 0) return
+      const n = plan.refs.length
+      if (await sendPaste(ops, plan.refs, session)) toast(n === 1 ? t('blockPasted') : t('blocksPasted', { n }))
     })
-  }, [realId, opsFor, run, setEdit, serial])
+  }, [ws, paperId, realId, opsFor, baseFor, setEdit, serial, sendPaste, toast, t])
+
+  /** The editor's paste: text copied as blocks in papers is pasted as those blocks. */
+  const pasteBlocks = useCallback((text: string): boolean => {
+    const ed = editingRef.current
+    const copied = ed ? matching(text) : null
+    if (!ed || !copied) return false
+    pasteCopied(copied, { edit: ed })
+    return true
+  }, [pasteCopied])
 
   const upload = useCallback(async (file: File, target: { replace?: Block; after?: string }) => {
     try {
@@ -1449,6 +1567,90 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
   // ---- render ----
   const paper = state?.paper
   const canEdit = !readOnlyVersion && !!paper && !paper.deleted_at && !paper.job_id
+
+  // ---- copy, cut and paste of selected blocks (spec: block clipboard) ----
+  // The clipboard gets the Markdown of the selected blocks; the blocks are
+  // kept beside it in localStorage, so a paste of that same text in papers
+  // inserts them as they were. Text selected inside a block, fields and
+  // dialogs keep the browser's own clipboard.
+  useEffect(() => {
+    const blocksOf = (e: ClipboardEvent): string[] => {
+      const target = e.target as HTMLElement | null
+      if (target?.closest?.('.ProseMirror, input, textarea, select, .scrim, .pal')) return []
+      const text = window.getSelection()
+      if (text && !text.isCollapsed && text.toString() !== '') return []
+      return selectedIds(live, selectionRef.current)
+    }
+    const write = (e: ClipboardEvent, ids: string[]): boolean => {
+      const s = stateRef.current
+      if (!s || !e.clipboardData) return false
+      const bs = ids.flatMap((id) => {
+        const b = s.blocks.get(id)
+        return b ? [b] : []
+      })
+      const blocks = copyBlocks(bs, s.blocks.values())
+      const origin = window.location.origin
+      const markdown = toMarkdown(blocks, {
+        paper: (id) => `${origin}/ws/${ws}/p/${id}`,
+        attachment: (id) => `${origin}${api.attachmentURL(ws, paperId, id)}`,
+        title: (id) => s.children.get(id)?.title ?? '',
+      })
+      e.preventDefault()
+      e.clipboardData.setData('text/plain', markdown)
+      saveCopy({ markdown, source: { ws, paper: paperId }, blocks })
+      return true
+    }
+    const onCopy = (e: ClipboardEvent) => {
+      const ids = blocksOf(e)
+      if (ids.length && write(e, ids)) toast(ids.length === 1 ? t('blockCopied') : t('blocksCopied', { n: ids.length }))
+      // Text copied any other way is not those blocks any more.
+      else if (!ids.length) forgetCopy()
+    }
+    const onCut = (e: ClipboardEvent) => {
+      const ids = blocksOf(e)
+      if (!ids.length) forgetCopy()
+      if (!ids.length || !canEdit) return
+      e.preventDefault()
+      if (ids.some((id) => id.startsWith('tmp:'))) return
+      if (ids.some((id) => stateRef.current?.blocks.get(id)?.type === 'paper')) {
+        toast(t('childPapersInSelection'))
+        return
+      }
+      if (!write(e, ids)) return
+      const lo = live.findIndex((x) => x.id === ids[0])
+      const hi = live.findIndex((x) => x.id === ids[ids.length - 1])
+      const next = live[hi + 1]?.id ?? live[lo - 1]?.id ?? null
+      if (deleteBlocks(ids)) setSelected(next)
+    }
+    const onPaste = (e: ClipboardEvent) => {
+      const ids = blocksOf(e)
+      const after = ids[ids.length - 1]
+      if (!after || !canEdit) return
+      e.preventDefault()
+      if (after.startsWith('tmp:')) return
+      const img = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith('image/'))
+      if (img) {
+        void upload(img, { after })
+        return
+      }
+      const text = e.clipboardData?.getData('text/plain') ?? ''
+      const copied = matching(text)
+      if (copied) {
+        pasteCopied(copied, { after })
+        return
+      }
+      const lines = text.replace(/\r/g, '').split('\n').filter((l) => l.trim() !== '')
+      if (lines.length) pasteLinesAt(lines, { after })
+    }
+    document.addEventListener('copy', onCopy)
+    document.addEventListener('cut', onCut)
+    document.addEventListener('paste', onPaste)
+    return () => {
+      document.removeEventListener('copy', onCopy)
+      document.removeEventListener('cut', onCut)
+      document.removeEventListener('paste', onPaste)
+    }
+  }, [live, ws, paperId, canEdit, toast, t, deleteBlocks, setSelected, upload, pasteCopied, pasteLinesAt])
   const owner = paper?.created_by.user_id === me.user.id
   const isHome = !!view?.is_home
   // The browser tab shows the title as the page shows it, untitled included.
@@ -1838,7 +2040,7 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
     ws, state, canEdit, editing, conflict, recent, numbers, selected: selSet, menuFor: blockMenu?.block.id ?? null, marks, slashOpen: !!slash && slash.mode === 'type', external, version: readOnlyVersion,
     comments: blockComments,
     actions: {
-      startEdit, setDraft, setDraftProps, finishEdit, split, join, arrowOut, indent, pasteLines, pasteImage, pickImage, run: runOk,
+      startEdit, setDraft, setDraftProps, finishEdit, split, join, arrowOut, indent, pasteLines, pasteBlocks, pasteImage, pickImage, run: runOk,
       openBlockMenu: (b, anchor) => setBlockMenu({ block: b, anchor }), startDrag, resolveConflict,
       slash: (s) => {
         const ed = editingRef.current
