@@ -26,9 +26,11 @@ func TestReadEveryEntry(t *testing.T) {
 		}
 		body := gt.R1(sample.Read(e.File)).NoError(t)
 		gt.True(t, len(body) > 0)
-		if e.Comments != "" {
-			c := gt.R1(sample.ReadComments(e.Comments)).NoError(t)
-			gt.True(t, len(c.Batches) > 0)
+		for _, f := range []string{e.Ops, e.Comments} {
+			if f != "" {
+				c := gt.R1(sample.ReadBatches(f)).NoError(t)
+				gt.True(t, len(c.Batches) > 0)
+			}
 		}
 		if e.Kind == model.PaperKindDatabase {
 			def := gt.R1(sample.ReadDatabase(e.File)).NoError(t)
@@ -50,8 +52,8 @@ func TestReadMissingFile(t *testing.T) {
 	gt.Error(t, err)
 }
 
-func TestReadCommentsRefusesABrokenDefinition(t *testing.T) {
-	_, err := sample.ReadComments("home.md") // not JSON
+func TestReadBatchesRefusesABrokenDefinition(t *testing.T) {
+	_, err := sample.ReadBatches("home.md") // not JSON
 	gt.Error(t, err)
 }
 

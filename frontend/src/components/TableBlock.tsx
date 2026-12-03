@@ -7,6 +7,8 @@ import { Menu, type MenuItem } from '../ui/Menu'
 import { renderMarkup } from '../utils/inline'
 import type { BlockContext } from './BlockView'
 import { RichEditor } from './RichEditor'
+import { BackgroundPicker } from './BackgroundPicker'
+import { backgroundOf, sharedBackground } from './background'
 
 // A table: a strip on the right adds a column, one below adds a row, Tab
 // past the last cell adds a row; the focused cell has a menu for inserting,
@@ -19,8 +21,9 @@ export function TableBlock({ block, ctx }: { block: Block; ctx: BlockContext }) 
   const rows = sortedLines(block.props.rows)
   const cols = sortedLines(block.props.cols)
   const cells = cellsOf(ctx.state.blocks.values(), block.id)
-  const [menu, setMenu] = useState<{ anchor: HTMLElement; row: string; col: string } | null>(null)
+  const [menu, setMenu] = useState<{ anchor: HTMLElement; row: string; col: string; from: 'cell' | Kind } | null>(null)
   const [hoverCol, setHoverCol] = useState<number>(-1)
+  const [bgPick, setBgPick] = useState<{ anchor: HTMLElement; kind: 'cell' | Kind; row: string; col: string } | null>(null)
   const tableRef = useRef<HTMLTableElement>(null)
   const editingCell = ctx.editing ? ctx.state.blocks.get(ctx.editing.id) : undefined
   const focusRow = editingCell?.parent_id === block.id ? editingCell.props.row_id : undefined
@@ -54,8 +57,17 @@ export function TableBlock({ block, ctx }: { block: Block; ctx: BlockContext }) 
   const moveLine = (kind: Kind, id: string, after: string, keep: [string | undefined, string | undefined]) =>
     void runLine({ op: kind === 'row' ? 'move_row' : 'move_col', block_id: block.id, line_id: id, after }, () => keep)
 
-  const cellMenu = (anchor: HTMLElement, row: string, col: string) => setMenu({ anchor, row, col })
-  const menuItems = (row: string, col: string): MenuItem[] => {
+  /** from: the cell's ▾, or a row or column grip (whose menu colours only its own line). */
+  const cellMenu = (anchor: HTMLElement, row: string, col: string, from: 'cell' | Kind = 'cell') => setMenu({ anchor, row, col, from })
+  /** The cells a background choice applies to: the cell, or every cell of its row or column. */
+  const bgTargets = (kind: 'cell' | Kind, row: string, col: string): Block[] => {
+    const s = ctx.actions.current()
+    const all = s ? [...cellsOf(s.blocks.values(), block.id).values()] : []
+    return all.filter((c) => (kind === 'row' || c.props.col_id === col) && (kind === 'col' || c.props.row_id === row))
+  }
+  /** The cell being edited shows the edit's colour. */
+  const shown = (c: Block): Block => (ctx.editing?.id === c.id ? { ...c, type: ctx.editing.type, props: ctx.editing.props } : c)
+  const menuItems = (anchor: HTMLElement, row: string, col: string, from: 'cell' | Kind): MenuItem[] => {
     const ri = rows.findIndex((r) => r.id === row)
     const ci = cols.findIndex((c) => c.id === col)
     const prevOf = (lines: TableLine[], i: number) => (i <= 0 ? '' : lines[i - 1]?.id ?? '')
@@ -71,6 +83,10 @@ export function TableBlock({ block, ctx }: { block: Block; ctx: BlockContext }) 
       { label: t('colRightMove'), icon: '⇢', disabled: ci >= cols.length - 1, onSelect: () => moveLine('col', col, cols[ci + 1]?.id ?? '', [row, col]) },
       '-',
       { label: t('headerRow'), icon: block.props.header_row ? '✓' : '', onSelect: () => void ctx.actions.run([{ op: 'update', block_id: block.id, base_rev: fresh().rev, props: { ...fresh().props, header_row: !fresh().props.header_row } }]) },
+      '-',
+      ...(from === 'cell' ? [{ label: t('cellBackground'), icon: '🎨', onSelect: () => setBgPick({ anchor, kind: 'cell', row, col }) }] : []),
+      ...(from !== 'col' ? [{ label: t('rowBackground'), icon: '🎨', onSelect: () => setBgPick({ anchor, kind: 'row', row, col }) }] : []),
+      ...(from !== 'row' ? [{ label: t('colBackground'), icon: '🎨', onSelect: () => setBgPick({ anchor, kind: 'col', row, col }) }] : []),
       '-',
       { label: t('deleteRow'), icon: '🗑', danger: true, disabled: rows.length < 2, onSelect: () => ctx.actions.deleteRow(block, row) },
       { label: t('deleteColumn'), icon: '🗑', danger: true, disabled: cols.length < 2, onSelect: () => ctx.actions.deleteCol(block, col) },
@@ -124,7 +140,7 @@ export function TableBlock({ block, ctx }: { block: Block; ctx: BlockContext }) 
       line.remove()
       sources().forEach((x) => x?.classList.remove('dragsrc'))
       if (!moved) {
-        cellMenu(anchor, kind === 'row' ? id : rows[0]?.id ?? '', kind === 'col' ? id : cols[0]?.id ?? '')
+        cellMenu(anchor, kind === 'row' ? id : rows[0]?.id ?? '', kind === 'col' ? id : cols[0]?.id ?? '', kind)
         return
       }
       if (target < 0 || target === from || target === from + 1) return
@@ -149,7 +165,8 @@ export function TableBlock({ block, ctx }: { block: Block; ctx: BlockContext }) 
                   const editing = !!cell && ctx.editing?.id === cell.id
                   const others = cell ? editorsOf(ctx.state, cell.id) : []
                   const who = others[0]
-                  const cls = [editing ? 'focus' : '', who ? 'pres' : ''].filter(Boolean).join(' ')
+                  const bg = cell ? backgroundOf('table_cell', (editing && ctx.editing ? ctx.editing : cell).props) : undefined
+                  const cls = [editing ? 'focus' : '', who ? 'pres' : '', bg ? `has-bg bg-${bg}` : ''].filter(Boolean).join(' ')
                   return (
                     <td key={col.id} className={cls || undefined} style={who ? { ['--pc' as string]: actorColor(who) } : undefined} onMouseEnter={() => setHoverCol(ci)}>
                       {editing && cell && ctx.editing ? (
@@ -208,7 +225,21 @@ export function TableBlock({ block, ctx }: { block: Block; ctx: BlockContext }) 
           <button type="button" className="tadd tadd-row" aria-label={t('addRow')} title={`${t('addRow')} (Tab)`} onClick={() => addRow(rows[rows.length - 1]?.id)}>+</button>
         </>
       )}
-      {menu && <Menu anchor={menu.anchor} items={menuItems(menu.row, menu.col)} onClose={() => setMenu(null)} label={t('cellMenu')} />}
+      {menu && <Menu anchor={menu.anchor} items={menuItems(menu.anchor, menu.row, menu.col, menu.from)} onClose={() => setMenu(null)} label={t('cellMenu')} />}
+      {bgPick && (
+        <BackgroundPicker anchor={bgPick.anchor} title={t(bgPick.kind === 'cell' ? 'cellBackground' : bgPick.kind === 'row' ? 'rowBackground' : 'colBackground')}
+          current={sharedBackground(bgTargets(bgPick.kind, bgPick.row, bgPick.col).map(shown))}
+          onPick={(c) => {
+            // A row or column holding the cell being edited ends that edit; it goes on in the same cell afterwards.
+            const { kind, row, col } = bgPick
+            const resume = kind !== 'cell' && !!ctx.editing && bgTargets(kind, row, col).some((x) => x.id === ctx.editing?.id) ? ctx.editing : null
+            void ctx.actions.setBackground(bgTargets(kind, row, col), c).then(() => {
+              const cell = resume ? ctx.actions.current()?.blocks.get(resume.id) : undefined
+              if (cell) ctx.actions.startEdit(cell, 'end')
+            })
+          }}
+          onClose={() => setBgPick(null)} />
+      )}
     </div>
   )
 }

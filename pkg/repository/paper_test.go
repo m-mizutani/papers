@@ -658,6 +658,48 @@ func TestBlockFields(t *testing.T) {
 	})
 }
 
+func TestBlockBackground(t *testing.T) {
+	runRepositoryTest(t, "background round trip", func(t *testing.T, repo interfaces.Repository) {
+		// T12: a block's and a cell's background survive a write and a snapshot
+		ctx := context.Background()
+		_, p := homeAndChild(t, repo)
+		ws := p.WorkspaceID
+		b := blockIn(p, "", "a1", "coloured")
+		b.Props = model.BlockProps{Background: "yellow"}
+		table := blockIn(p, "", "a2", "")
+		row, col := model.NewLineID(), model.NewLineID()
+		table.Type = model.BlockTable
+		table.Props = model.BlockProps{Rows: []model.TableLine{{ID: row, Order: "V"}}, Cols: []model.TableLine{{ID: col, Order: "V"}}}
+		cell := blockIn(p, table.ID, "V", "Blocked")
+		cell.Type = model.BlockTableCell
+		cell.Props = model.BlockProps{RowID: row, ColID: col, Background: "red"}
+		gt.NoError(t, repo.RunTx(ctx, ws, func(tx interfaces.Tx) error {
+			for _, x := range []*model.Block{b, table, cell} {
+				if err := tx.PutBlock(x); err != nil {
+					return err
+				}
+			}
+			return nil
+		}))
+		got := gt.R1(repo.GetBlocks(ctx, ws, p.ID, []model.BlockID{b.ID, cell.ID})).NoError(t)
+		gt.A(t, got).Length(2)
+		for _, x := range got {
+			switch x.ID {
+			case b.ID:
+				gt.Equal(t, x.Props.Background, "yellow")
+				gt.True(t, model.SameContents(x, b))
+			case cell.ID:
+				gt.Equal(t, x.Props.Background, "red")
+				gt.True(t, model.SameContents(x, cell))
+			}
+		}
+		snap := model.SnapshotOf(cell)
+		gt.NoError(t, repo.RunTx(ctx, ws, func(tx interfaces.Tx) error { return tx.PutSnapshot(p.ID, snap) }))
+		snaps := gt.R1(repo.GetSnapshots(ctx, ws, p.ID, []model.SnapshotRef{{BlockID: cell.ID, Rev: cell.Rev}})).NoError(t)
+		gt.Equal(t, snaps[0].Props.Background, "red")
+	})
+}
+
 func TestHTMLPapers(t *testing.T) {
 	runRepositoryTest(t, "kind, html page block and attachment in one transaction", func(t *testing.T, repo interfaces.Repository) {
 		ctx := context.Background()

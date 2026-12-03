@@ -468,3 +468,23 @@ func TestSamplesShowComments(t *testing.T) { // T32
 	gt.True(t, resolved > 0)
 	gt.True(t, mentionReplies > 0)
 }
+
+func TestSamplesShowBackgrounds(t *testing.T) { // T16
+	e := newEnv(t)
+	seed(t, e)
+	ctx := context.Background()
+	papers := byTitle(allPapers(t, e, wsA))
+	blocks, cells := 0, 0
+	for _, b := range gt.R1(e.repo.ListBlocks(ctx, wsA, papers["Welcome to papers"].ID)).NoError(t) {
+		if b.Props.Background == "" {
+			continue
+		}
+		if b.Type == model.BlockTableCell {
+			cells++
+		} else {
+			blocks++
+		}
+	}
+	gt.True(t, blocks > 0)
+	gt.True(t, cells > 0)
+}

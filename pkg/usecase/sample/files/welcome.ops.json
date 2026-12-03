@@ -1,0 +1,11 @@
+{
+  "batches": [
+    [
+      {"op": "update", "block_id": "text:Everything here is sample content", "type": "callout", "props": {"icon": "💡", "background": "yellow"}},
+      {"op": "update", "block_id": "text:Whole blocks and table cells can have a background colour", "props": {"background": "blue"}},
+      {"op": "update", "block_id": "text:People and AI", "props": {"background": "green"}},
+      {"op": "update", "block_id": "text:AI writes the HTML", "props": {"background": "yellow"}},
+      {"op": "update", "block_id": "text:AI writes the mock", "props": {"background": "yellow"}}
+    ]
+  ]
+}

@@ -411,6 +411,16 @@ a.vmark:hover { background: var(--surface-2); }
 .mk-bg-blue { background: var(--mk-blue-bg); } .mk-bg-purple { background: var(--mk-purple-bg); } .mk-bg-pink { background: var(--mk-pink-bg); } .mk-bg-red { background: var(--mk-red-bg); }
 [class*='mk-bg-'] { border-radius: 3px; padding: 0 2px; }
 
+/* Backgrounds of whole blocks and table cells (props.background): the palette's background colours. */
+.bg-gray { --blk-bg: var(--mk-gray-bg); } .bg-brown { --blk-bg: var(--mk-brown-bg); } .bg-orange { --blk-bg: var(--mk-orange-bg); } .bg-yellow { --blk-bg: var(--mk-yellow-bg); } .bg-green { --blk-bg: var(--mk-green-bg); }
+.bg-blue { --blk-bg: var(--mk-blue-bg); } .bg-purple { --blk-bg: var(--mk-purple-bg); } .bg-pink { --blk-bg: var(--mk-pink-bg); } .bg-red { --blk-bg: var(--mk-red-bg); }
+.blk.has-bg .bd { background: var(--blk-bg); border-radius: var(--r-sm); padding-right: var(--sp-3); }
+.blk.has-bg:not(.t-quote) .bd { padding-left: var(--sp-3); }
+.blk.has-bg.t-callout .bd { background: none; padding-inline: 0; }
+.blk.has-bg .callout { background: var(--blk-bg); }
+.blk.sel.has-bg .bd { background: var(--accent-weak); }
+.tb td.has-bg, .tb tr.hdr td.has-bg { background: var(--blk-bg); }
+
 /* tables: strips add a row or column, the focused cell has a menu, grips reorder */
 .tbx { display: grid; grid-template-columns: minmax(0, 1fr) 16px; grid-template-rows: auto 16px; gap: 3px; }
 .tbx .tblw { grid-column: 1; grid-row: 1; overflow-x: auto; }
@@ -501,6 +511,7 @@ button.page-icon:hover, button.page-icon:focus-visible { background: var(--surfa
 .swatches { display: grid; grid-template-columns: repeat(5, 1fr); gap: var(--sp-2); padding: var(--sp-2) var(--sp-3) var(--sp-4); }
 .sw { height: 28px; border-radius: 5px; display: grid; place-items: center; font-weight: 600; border: 1px solid var(--line); }
 .sw:hover { box-shadow: 0 0 0 2px var(--accent); }
+.sw.on { box-shadow: 0 0 0 2px var(--accent); }
 
 /* modal */
 .scrim { position: fixed; inset: 0; background: var(--scrim); z-index: 60; display: grid; place-items: start center; padding-block: 12vh var(--sp-7); padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); animation: fade 0.12s; }
@@ -742,7 +753,7 @@ a.wlast:hover { background: var(--surface-2); }
   .scroll { overflow: visible; }
   .col { padding: 0; max-width: none; }
   .blk { break-inside: avoid; }
-  [class*='mk-bg-'] { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  [class*='mk-bg-'], .has-bg, .has-bg .bd, .has-bg .callout { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
 
 /* ---------- databases ---------- */

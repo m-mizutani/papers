@@ -41,33 +41,37 @@ type Entry struct {
 	// Databases are the sample databases an HTML paper is connected to,
 	// by their keys.
 	Databases []DatabaseLink
-	// Comments is a JSON Comments file: batches of comment ops (and the
-	// block ops that mark ranges) sent after the body is written.
+	// Ops is a JSON Batches file of block ops sent after the body and
+	// before the comments, for what Markdown cannot say, such as the
+	// background colours of blocks and table cells.
+	Ops string
+	// Comments is a JSON Batches file of comment ops (and the block ops
+	// that mark ranges) sent last.
 	Comments string
 }
 
-// Comments is the definition of a sample's comments: batches sent one
-// after another, as people and agents would send them. Where an op names a
-// block (block_id, after), "text:<start>" is the block whose plain text
-// starts so and "html_page" the HTML paper's block; "id:<ref>" anywhere is
-// what a ref of an earlier batch named. An update or delete without
+// Batches is a definition of ops sent to a sample after its body: batches
+// sent one after another, as people and agents would send them. Where an op
+// names a block (block_id, after), "text:<start>" is the block whose plain
+// text starts so and "html_page" the HTML paper's block; "id:<ref>" anywhere
+// is what a ref of an earlier batch named. An update or delete without
 // base_rev is based on the block's current revision.
-type Comments struct {
+type Batches struct {
 	Batches [][]json.RawMessage `json:"batches"`
 }
 
-// ReadComments reads a comments definition file.
-func ReadComments(name string) (*Comments, error) {
+// ReadBatches reads a file of op batches (Entry.Ops, Entry.Comments).
+func ReadBatches(name string) (*Batches, error) {
 	b, err := Read(name)
 	if err != nil {
 		return nil, err
 	}
-	var c Comments
+	var c Batches
 	if err := json.Unmarshal(b, &c); err != nil {
-		return nil, goerr.Wrap(err, "failed to parse sample comments", goerr.V("name", name))
+		return nil, goerr.Wrap(err, "failed to parse sample op batches", goerr.V("name", name))
 	}
 	if len(c.Batches) == 0 {
-		return nil, goerr.New("a sample comments file has no batches", goerr.V("name", name))
+		return nil, goerr.New("a sample op batches file has no batches", goerr.V("name", name))
 	}
 	return &c, nil
 }
@@ -82,7 +86,7 @@ type DatabaseLink struct {
 // children appear in their parent's body in this order, after its Markdown.
 func Entries() []Entry {
 	return []Entry{
-		{Key: "welcome", Title: "Welcome to papers", Icon: "👋", Kind: model.PaperKindBlocks, File: "welcome.md", Comments: "welcome.comments.json"},
+		{Key: "welcome", Title: "Welcome to papers", Icon: "👋", Kind: model.PaperKindBlocks, File: "welcome.md", Ops: "welcome.ops.json", Comments: "welcome.comments.json"},
 		{Key: "agents", Title: "Working with AI agents", Icon: "🤖", Kind: model.PaperKindBlocks, File: "agents.md", Parent: "welcome"},
 		{Key: "rich", Title: "Diagrams and rich blocks", Icon: "🎨", Kind: model.PaperKindBlocks, File: "rich.md"},
 		{Key: "dashboard", Title: "Release dashboard", Kind: model.PaperKindHTML, File: "dashboard.html", Comments: "dashboard.comments.json"},

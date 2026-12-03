@@ -684,3 +684,30 @@ func TestPaperIconAPI(t *testing.T) {
 	gt.Equal(t, raw.Paper["icon"], any("🧪"))
 	alice.expect("POST", "/api/v1/workspaces/team/papers/"+string(plain.ID)+"/ops", map[string]any{"ops": []map[string]any{{"op": "set_icon", "icon": "a b"}}}, http.StatusBadRequest, nil)
 }
+
+func TestBlockBackgroundAPI(t *testing.T) {
+	ts := newTestServer(t, false)
+	alice := ts.login("alice@example.com")
+	var p model.Paper
+	alice.expect("POST", "/api/v1/workspaces/team/papers", map[string]any{"title": "Colours"}, http.StatusCreated, &p)
+	ops := "/api/v1/workspaces/team/papers/" + string(p.ID) + "/ops"
+
+	// T11: a colour outside the palette is refused with the palette named
+	var bad struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	alice.expect("POST", ops, map[string]any{"ops": []map[string]any{{"op": "insert", "type": "paragraph", "content": "x", "props": map[string]any{"background": "teal"}}}}, http.StatusBadRequest, &bad)
+	gt.S(t, bad.Error.Message).Contains("gray, brown, orange")
+
+	// a palette colour is kept and read back
+	alice.expect("POST", ops, map[string]any{"ops": []map[string]any{{"op": "insert", "type": "paragraph", "content": "x", "props": map[string]any{"background": "yellow"}}}}, http.StatusOK, nil)
+	var raw struct {
+		Blocks []map[string]any `json:"blocks"`
+	}
+	alice.expect("GET", "/api/v1/workspaces/team/papers/"+string(p.ID)+"/blocks", nil, http.StatusOK, &raw)
+	gt.A(t, raw.Blocks).Length(1)
+	gt.Equal(t, raw.Blocks[0]["props"], any(map[string]any{"background": "yellow"}))
+}

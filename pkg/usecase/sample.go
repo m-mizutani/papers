@@ -151,26 +151,29 @@ func (u *UseCases) seedWorkspace(ctx context.Context, ws model.WorkspaceID) (See
 		}
 	}
 
-	// Comments come last, on the bodies as they are.
+	// Block ops Markdown cannot say come next, and comments last, on the
+	// bodies as they are.
 	for _, e := range entries {
-		if e.Comments == "" {
-			continue
-		}
-		paper, ok := created[e.Key]
-		if !ok {
-			return res, goerr.New("a sample paper was not created", goerr.V("key", e.Key))
-		}
-		if err := u.seedComments(ctx, paper, e.Comments); err != nil {
-			return res, err
+		for _, file := range []string{e.Ops, e.Comments} {
+			if file == "" {
+				continue
+			}
+			paper, ok := created[e.Key]
+			if !ok {
+				return res, goerr.New("a sample paper was not created", goerr.V("key", e.Key))
+			}
+			if err := u.seedBatches(ctx, paper, file); err != nil {
+				return res, err
+			}
 		}
 	}
 	return res, nil
 }
 
-// seedComments sends the batches of a sample's comments file (see
-// sample.Comments), naming blocks by their text.
-func (u *UseCases) seedComments(ctx context.Context, paper *model.Paper, file string) error {
-	def, err := sample.ReadComments(file)
+// seedBatches sends the batches of a sample's ops or comments file (see
+// sample.Batches), naming blocks by their text.
+func (u *UseCases) seedBatches(ctx context.Context, paper *model.Paper, file string) error {
+	def, err := sample.ReadBatches(file)
 	if err != nil {
 		return err
 	}
@@ -207,13 +210,13 @@ func (u *UseCases) seedComments(ctx context.Context, paper *model.Paper, file st
 			default:
 				return v, nil
 			}
-			return "", goerr.New("a sample comment names nothing, or more than one block", goerr.V("file", file), goerr.V("name", v))
+			return "", goerr.New("a sample op names nothing, or more than one block", goerr.V("file", file), goerr.V("name", v))
 		}
 		ops := make([]Op, 0, len(batch))
 		for j, raw := range batch {
 			var op Op
 			if err := json.Unmarshal(raw, &op); err != nil {
-				return goerr.Wrap(err, "failed to read a sample comment op", goerr.V("file", file), goerr.V("batch", i), goerr.V("index", j))
+				return goerr.Wrap(err, "failed to read a sample op", goerr.V("file", file), goerr.V("batch", i), goerr.V("index", j))
 			}
 			if op.BlockID != "" {
 				v, err := name(string(op.BlockID))
@@ -248,7 +251,7 @@ func (u *UseCases) seedComments(ctx context.Context, paper *model.Paper, file st
 		}
 		res, err := u.applyBatch(ctx, nil, systemActor, paper, BatchInput{Ops: ops}, nil)
 		if err != nil {
-			return goerr.Wrap(err, "failed to write sample comments", goerr.V("file", file), goerr.V("batch", i))
+			return goerr.Wrap(err, "failed to write a sample batch", goerr.V("file", file), goerr.V("batch", i))
 		}
 		for k, v := range res.Refs {
 			ids[k] = v

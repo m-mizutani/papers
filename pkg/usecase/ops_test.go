@@ -302,3 +302,56 @@ func TestFeedCarriesChanges(t *testing.T) {
 	gt.Equal(t, ev.Type, model.EventBlockPut)
 	gt.Equal(t, ev.Block.ID, b.ID)
 }
+
+func TestBlockBackground(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	alice := e.user(t, "alice")
+	p := e.child(t, alice, wsA, "", "Colours")
+	res := e.apply(t, alice, wsA, p.ID, usecase.Op{Kind: usecase.OpInsert, Type: ptr(model.BlockParagraph), Content: ptr("Check"), Props: &model.BlockProps{Background: "blue"}})
+	b := res.Blocks[0]
+	gt.Equal(t, b.Props.Background, "blue")
+
+	// T4: turning into a heading keeps it; turning into code drops it
+	res = e.apply(t, alice, wsA, p.ID, usecase.Op{Kind: usecase.OpUpdate, BlockID: b.ID, BaseRev: b.Rev, Type: ptr(model.BlockHeading), Props: &model.BlockProps{Level: 1, Background: "blue"}})
+	gt.Equal(t, res.Blocks[0].Props.Background, "blue")
+	gt.Equal(t, res.Blocks[0].Rev, int64(2))
+	res = e.apply(t, alice, wsA, p.ID, usecase.Op{Kind: usecase.OpUpdate, BlockID: b.ID, BaseRev: 2, Type: ptr(model.BlockCode), Props: &model.BlockProps{Background: "blue"}})
+	gt.Equal(t, res.Blocks[0].Props.Background, "")
+	gt.Equal(t, res.Blocks[0].Rev, int64(3))
+
+	// T6: a cell's update with only the background keeps its row and column
+	res = e.apply(t, alice, wsA, p.ID, usecase.Op{Kind: usecase.OpInsert, Type: ptr(model.BlockTable), Cells: [][]string{{"Item", "Status"}, {"Changelog", "Blocked"}}})
+	var cell *model.Block
+	for _, x := range res.Blocks {
+		if x.Content == "Blocked" {
+			cell = x
+		}
+	}
+	gt.NotNil(t, cell)
+	res = e.apply(t, alice, wsA, p.ID, usecase.Op{Kind: usecase.OpUpdate, BlockID: cell.ID, BaseRev: cell.Rev, Props: &model.BlockProps{Background: "red"}})
+	gt.Equal(t, res.Blocks[0].Props.Background, "red")
+	gt.Equal(t, res.Blocks[0].Props.RowID, cell.Props.RowID)
+	gt.Equal(t, res.Blocks[0].Props.ColID, cell.Props.ColID)
+	gt.Equal(t, res.Blocks[0].Content, "Blocked")
+
+	// T12: a version keeps the background and restoring brings it back
+	gt.R1(e.uc.SaveVersion(ctx, alice, wsA, p.ID, "")).NoError(t)
+	colored := res.Blocks[0]
+	e.apply(t, alice, wsA, p.ID, usecase.Op{Kind: usecase.OpUpdate, BlockID: cell.ID, BaseRev: colored.Rev, Props: &model.BlockProps{}})
+	for _, x := range e.blocks(t, alice, wsA, p.ID) {
+		if x.ID == cell.ID {
+			gt.Equal(t, x.Props.Background, "")
+		}
+	}
+	gt.R1(e.uc.RestoreVersion(ctx, alice, wsA, p.ID, 1)).NoError(t)
+	for _, x := range e.blocks(t, alice, wsA, p.ID) {
+		if x.ID == cell.ID {
+			gt.Equal(t, x.Props.Background, "red")
+		}
+	}
+
+	// a colour outside the palette changes nothing
+	_, err := e.uc.Apply(ctx, alice, wsA, p.ID, usecase.BatchInput{Ops: []usecase.Op{{Kind: usecase.OpInsert, Type: ptr(model.BlockParagraph), Content: ptr("x"), Props: &model.BlockProps{Background: "teal"}}}})
+	gt.True(t, errors.Is(err, model.ErrInvalidArgument))
+}

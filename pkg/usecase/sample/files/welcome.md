@@ -5,6 +5,8 @@ A paper is an ordered list of **blocks**, with a title and an optional emoji ico
 > [!NOTE]
 > Everything here is sample content. Change anything; nothing else depends on it.
 
+Whole blocks and table cells can have a background colour too: choose Background in a block's menu (the ⋮⋮ handle), or in a table cell's menu for the cell, its row or its column.
+
 ## How writing works
 
 - Every write changes the current state at once; there is no draft.

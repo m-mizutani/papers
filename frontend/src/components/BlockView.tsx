@@ -11,6 +11,7 @@ import { actorColor, actorName, actorShort } from '../utils/actors'
 import { renderMarkup, safeHref, type CommentMarks } from '../utils/inline'
 import type { FrameComments } from './frameComment'
 import { TEXT_TYPES } from './blockTypes'
+import { backgroundOf } from './background'
 import { ConflictPanel, type ConflictChoice, type ConflictState } from './ConflictPanel'
 import { Editor } from './Editor'
 import { Mermaid } from './Mermaid'
@@ -66,6 +67,13 @@ export interface BlockActions {
   onEditor: (ed: TiptapEditor | null) => void
   deleteRow: (table: Block, rowId: string) => void
   deleteCol: (table: Block, colId: string) => void
+  /**
+   * Sets the background of the blocks (one block, or a row or column of
+   * cells) in one batch; undefined removes it. The block being edited takes
+   * it through the edit when it is the only one; a row or column holding it
+   * ends that edit first. Settles once the colours are sent.
+   */
+  setBackground: (blocks: Block[], colour: import('../markup/markup').PaletteColor | undefined) => Promise<void>
   /** The latest state, for reading a block right after a write. */
   current: () => PaperState | undefined
 }
@@ -295,6 +303,8 @@ export function BlockView({ block, prev, ctx }: { block: Block; prev?: Block; ct
   if (mark) classes.push(`mark-${mark}`)
   if (props.checked && type === 'todo') classes.push('todo-done')
   if (ctx.comments?.focus === block.id) classes.push('cfocus')
+  const bg = backgroundOf(type, props)
+  if (bg) classes.push('has-bg', `bg-${bg}`)
   const presenter = others[0]
   const count = ctx.comments?.counts.get(block.id) ?? 0
   return (
