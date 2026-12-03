@@ -220,6 +220,8 @@ export interface BlockProps {
   checked?: boolean
   language?: string
   icon?: string
+  /** The whole block's background: a palette colour (text blocks and table cells). */
+  background?: string
   url?: string
   attachment_id?: string
   rows?: TableLine[]

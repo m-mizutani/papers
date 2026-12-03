@@ -48,21 +48,23 @@ type blockTypeSpec struct {
 	noContent     bool
 	// markup means the content is inline markup (Markdown + colour spans).
 	markup bool
+	// background means the block may have a background colour.
+	background bool
 }
 
 var blockTypeSpecs = map[BlockType]blockTypeSpec{
-	BlockParagraph: {humanEditable: true, markup: true},
-	BlockHeading:   {humanEditable: true, markup: true},
-	BlockQuote:     {humanEditable: true, markup: true},
-	BlockBullet:    {humanEditable: true, markup: true},
-	BlockNumbered:  {humanEditable: true, markup: true},
-	BlockTodo:      {humanEditable: true, markup: true},
-	BlockCallout:   {humanEditable: true, markup: true},
+	BlockParagraph: {humanEditable: true, markup: true, background: true},
+	BlockHeading:   {humanEditable: true, markup: true, background: true},
+	BlockQuote:     {humanEditable: true, markup: true, background: true},
+	BlockBullet:    {humanEditable: true, markup: true, background: true},
+	BlockNumbered:  {humanEditable: true, markup: true, background: true},
+	BlockTodo:      {humanEditable: true, markup: true, background: true},
+	BlockCallout:   {humanEditable: true, markup: true, background: true},
 	BlockCode:      {humanEditable: true},
 	BlockDivider:   {humanEditable: true, noContent: true},
 	BlockImage:     {humanEditable: true, markup: true},
 	BlockTable:     {humanEditable: true, container: true, noContent: true},
-	BlockTableCell: {humanEditable: true, parentType: BlockTable, markup: true},
+	BlockTableCell: {humanEditable: true, parentType: BlockTable, markup: true, background: true},
 	BlockPaper:     {humanEditable: true, noContent: true},
 	BlockHTML:      {},
 	BlockSVG:       {},
@@ -98,6 +100,9 @@ func (t BlockType) RequiredParent() BlockType { return blockTypeSpecs[t].parentT
 // UsesMarkup reports whether the content is inline markup.
 func (t BlockType) UsesMarkup() bool { return blockTypeSpecs[t].markup }
 
+// HasBackground reports whether the type keeps props.background.
+func (t BlockType) HasBackground() bool { return blockTypeSpecs[t].background }
+
 // TableLine is a row or a column of a table: an ID and an order key.
 type TableLine struct {
 	ID    LineID `json:"id"`
@@ -112,6 +117,9 @@ type BlockProps struct {
 	Checked  bool   `json:"checked,omitempty"`
 	Language string `json:"language,omitempty"`
 	Icon     string `json:"icon,omitempty"`
+	// Background is the colour of the whole block (a palette name, D10),
+	// apart from the colours inside its text. Empty means none.
+	Background string `json:"background,omitempty"`
 
 	// image: an attachment of the same paper, or an external URL.
 	// html_page: the paper's text/html attachment (always set).
@@ -215,13 +223,16 @@ func (p BlockProps) Normalize(t BlockType) BlockProps {
 			n.Databases = slices.Clone(p.Databases)
 		}
 	}
+	if t.HasBackground() {
+		n.Background = p.Background
+	}
 	return n
 }
 
 // Equal compares props including table lines.
 func (p BlockProps) Equal(o BlockProps) bool {
 	return p.Level == o.Level && p.Indent == o.Indent && p.Checked == o.Checked &&
-		p.Language == o.Language && p.Icon == o.Icon && p.URL == o.URL &&
+		p.Language == o.Language && p.Icon == o.Icon && p.Background == o.Background && p.URL == o.URL &&
 		p.AttachmentID == o.AttachmentID && slices.Equal(p.Rows, o.Rows) &&
 		slices.Equal(p.Cols, o.Cols) && p.HeaderRow == o.HeaderRow &&
 		p.RowID == o.RowID && p.ColID == o.ColID && p.PaperID == o.PaperID &&
@@ -283,6 +294,9 @@ func validLines(lines []TableLine, max int, what string) error {
 }
 
 func (p BlockProps) validate(t BlockType) error {
+	if p.Background != "" && !slices.Contains(ElementColors, p.Background) {
+		return goerr.Wrap(ErrInvalidArgument, "unknown background colour; use one of "+strings.Join(ElementColors, ", "), goerr.V("background", p.Background))
+	}
 	switch t {
 	case BlockHeading:
 		if p.Level < 1 || p.Level > MaxHeadingLevel {

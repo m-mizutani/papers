@@ -17,6 +17,8 @@ import { BlockView, type BlockComments, type BlockContext, type EditingState, ty
 import { CONTINUING, TEXT_TYPES, TURN_INTO, matchChoices, type TypeChoice } from '../components/blockTypes'
 import type { ConflictChoice, ConflictState } from '../components/ConflictPanel'
 import { IconPicker } from '../components/IconPicker'
+import { BackgroundPicker } from '../components/BackgroundPicker'
+import { BACKGROUND_TYPES, backgroundOf, backgroundOps, keepBackground, withBackground } from '../components/background'
 import { PropertyPanel } from '../components/PropertyPanel'
 import { applyItemValueEvent, type ItemValues } from '../api/databaseState'
 import { rememberKind } from '../api/kinds'
@@ -32,7 +34,7 @@ import { History, type Snap, type Step } from '../editing/history'
 import { blockAt, dropAfter, moveOps, normalize, overlapping, selectedIds, stepAfter, type Selection, type Span } from '../editing/selection'
 import { ago, tParts, useTranslation } from '../i18n'
 import { ActorMention } from '../components/UserMention'
-import { plainText } from '../markup/markup'
+import { plainText, type PaletteColor } from '../markup/markup'
 import { Menu, type MenuItem } from '../ui/Menu'
 import { Modal } from '../ui/Modal'
 import { Popover } from '../ui/Popover'
@@ -257,6 +259,7 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
   const [blockMenu, setBlockMenu] = useState<{ block: Block; anchor: HTMLElement } | null>(null)
   const [pageMenu, setPageMenu] = useState<HTMLElement | null>(null)
   const [emoji, setEmoji] = useState<{ block: Block; anchor: HTMLElement } | null>(null)
+  const [bgPick, setBgPick] = useState<{ block: Block; anchor: HTMLElement } | null>(null)
   const [iconPick, setIconPick] = useState<HTMLElement | null>(null)
   const [dialog, setDialog] = useState<Dialog | null>(null)
   const [versions, setVersions] = useState<VersionSummary[]>([])
@@ -827,7 +830,7 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
     window.clearTimeout(saveTimer.current)
     const continuing = CONTINUING.has(ed.type)
     if (continuing && before === '' && after === '') {
-      setEdit({ ...ed, type: 'paragraph', props: {}, textChanged: true })
+      setEdit({ ...ed, type: 'paragraph', props: keepBackground(ed.props), textChanged: true })
       void flushEdit()
       return
     }
@@ -858,7 +861,7 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
     if (!ed) return
     if (ed.type !== 'paragraph') {
       const indent = ed.props.indent ?? 0
-      setEdit(indent > 0 ? { ...ed, props: { ...ed.props, indent: indent - 1 }, caret: 'start' } : { ...ed, type: 'paragraph', props: {}, caret: 'start' })
+      setEdit(indent > 0 ? { ...ed, props: { ...ed.props, indent: indent - 1 }, caret: 'start' } : { ...ed, type: 'paragraph', props: keepBackground(ed.props), caret: 'start' })
       void flushEdit()
       return
     }
@@ -917,7 +920,7 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
       const conv = detectShortcut(plain)
       if (conv) {
         const prefix = plain.length - conv.content.length
-        next = { ...next, draft: stripPrefix(text, prefix, plain), type: conv.type, props: conv.props, textChanged: true, caret: 'start' }
+        next = { ...next, draft: stripPrefix(text, prefix, plain), type: conv.type, props: { ...conv.props, ...keepBackground(ed.props) }, textChanged: true, caret: 'start' }
       }
     }
     setEdit(next)
@@ -1098,7 +1101,7 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
     if ((TEXT_TYPES.has(c.type) || c.type === 'code') && replace) {
       const ed0 = editingRef.current
       if (ed0 && ed0.id === bid) {
-        setEdit({ ...ed0, type: c.type, props: c.props, textChanged: true, caret: 'start' })
+        setEdit({ ...ed0, type: c.type, props: { ...c.props, ...keepBackground(ed0.props) }, textChanged: true, caret: 'start' })
         await flushEdit()
         return
       }
@@ -1109,7 +1112,7 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
     if (TEXT_TYPES.has(c.type) || c.type === 'code') {
       const ed = editingRef.current
       if (replace && ed && (ed.id === id || ed.id === bid)) {
-        setEdit({ ...ed, type: c.type, props: c.props, textChanged: true, caret: 'start' })
+        setEdit({ ...ed, type: c.type, props: { ...c.props, ...keepBackground(ed.props) }, textChanged: true, caret: 'start' })
         await flushEdit()
         return
       }
@@ -1296,6 +1299,33 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
     if (who) setDialog({ kind: 'cellBusy', who, run: go })
     else go()
   }, [run])
+
+  // Background colours (props.background) of one block or of a row or
+  // column of cells, in one batch. The block being edited takes it through
+  // the edit, as turning it into another type does, and goes on being
+  // edited; a row or column that holds the cell being edited sends that
+  // edit first and then the colours, based on the revisions it produced.
+  const setBackground = useCallback(async (targets: Block[], colour: PaletteColor | undefined): Promise<void> => {
+    const ed = editingRef.current
+    const editing = ed ? targets.some((b) => b.id === ed.id) : false
+    if (ed && editing && targets.length === 1 && conflictRef.current?.blockId !== ed.id) {
+      setEdit({ ...ed, props: withBackground(ed.props, colour) })
+      editorRef.current?.commands.focus()
+      await flushEdit()
+      return
+    }
+    if (editing) finishRef.current()
+    await serial(async () => {
+      const s = stateRef.current
+      // A block shown before its insert was answered is read under the ID the server gave it.
+      const fresh = (await Promise.all(targets.map(async (b) => {
+        const id = await realId(b.id)
+        return id ? s?.blocks.get(id) ?? (b.id === id ? b : undefined) : undefined
+      }))).filter((b): b is Block => !!b)
+      const ops = backgroundOps(fresh, colour)
+      if (ops.length) await run(ops)
+    })
+  }, [setEdit, flushEdit, serial, run, realId])
 
   // Dragging a block's handle; a click without moving opens the block menu.
   // The handle of a selected block drags all the selected blocks.
@@ -2088,12 +2118,12 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
     const ed = editingRef.current
     const indent = (from: BlockProps) => c.props.indent !== undefined ? from.indent ?? 0 : undefined
     if (ed && ed.id === b.id && conflictRef.current?.blockId !== b.id) {
-      setEdit({ ...ed, type: c.type, props: { ...c.props, indent: indent(ed.props) } })
+      setEdit({ ...ed, type: c.type, props: { ...c.props, indent: indent(ed.props), ...keepBackground(ed.props) } })
       editorRef.current?.commands.focus()
       void flushEdit()
       return
     }
-    void run([{ op: 'update', block_id: b.id, type: c.type, props: { ...c.props, indent: indent(b.props) }, content: b.content, base_rev: b.rev }])
+    void run([{ op: 'update', block_id: b.id, type: c.type, props: { ...c.props, indent: indent(b.props), ...keepBackground(b.props) }, content: b.content, base_rev: b.rev }])
   }
 
   // Indenting from the block menu: what Tab and ⇧Tab do while editing a
@@ -2130,6 +2160,10 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
         setSelected(b.id)
       } },
       ...(canComment && b.type !== 'table' && b.type !== 'paper' ? [{ label: t('addComment'), icon: '💬', onSelect: () => setWriting({ blockId: b.id, quote: '' }) }] : []),
+      ...(BACKGROUND_TYPES.has(editingRef.current?.id === b.id ? editingRef.current.type : b.type) ? [{ label: t('bgColor'), icon: '🎨', onSelect: () => {
+        const anchor = document.querySelector<HTMLElement>(`.blk[data-block-id="${b.id}"] .hdl`)
+        if (anchor) setBgPick({ block: b, anchor })
+      } }] : []),
       ...(INDENTED.has(editingRef.current?.id === b.id ? editingRef.current.type : b.type) ? ['-' as const, ...indentItems(b)] : []),
       ...(text ? ['-' as const, { head: t('turnInto') }, ...TURN_INTO.map((c) => ({
         label: t(c.label), icon: c.icon,
@@ -2188,6 +2222,7 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
       onEditor: (ed) => { editorRef.current = ed },
       deleteRow: (table, row) => deleteLine(table, 'row', row),
       deleteCol: (table, col) => deleteLine(table, 'col', col),
+      setBackground,
       current: () => stateRef.current,
     },
   } : null
@@ -2416,6 +2451,13 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
           setIconPick(null)
           void run([{ op: 'set_icon', icon }]).then((res) => { if (res) onChanged() })
         }} />
+      )}
+      {bgPick && (
+        <BackgroundPicker anchor={bgPick.anchor} title={t('bgColor')} onClose={() => setBgPick(null)}
+          current={editingRef.current?.id === bgPick.block.id
+            ? backgroundOf(editingRef.current.type, editingRef.current.props)
+            : backgroundOf(bgPick.block.type, (stateRef.current?.blocks.get(bgPick.block.id) ?? bgPick.block).props)}
+          onPick={(c) => setBackground([bgPick.block], c)} />
       )}
       {emoji && (
         <Popover anchor={emoji.anchor} onClose={() => setEmoji(null)}>

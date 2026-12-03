@@ -1,6 +1,7 @@
 package model_test
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
 	"strconv"
@@ -271,4 +272,63 @@ func TestBlockPropsDatabasesValidate(t *testing.T) {
 		gt.True(t, errors.Is(block(bt, twice).Validate(), model.ErrInvalidArgument))
 		gt.True(t, errors.Is(block(bt, []model.DatabaseLink{{ID: "not a valid id"}}).Validate(), model.ErrInvalidArgument))
 	}
+}
+
+func TestBlockPropsBackgroundNormalize(t *testing.T) {
+	p := model.BlockProps{Background: "red", Level: 2, RowID: "r", ColID: "c"}
+	kept := []model.BlockType{model.BlockParagraph, model.BlockHeading, model.BlockQuote, model.BlockBullet,
+		model.BlockNumbered, model.BlockTodo, model.BlockCallout, model.BlockTableCell}
+	for _, bt := range model.BlockTypes() {
+		want := slices.Contains(kept, bt)
+		gt.Equal(t, bt.HasBackground(), want)
+		if want {
+			// T1, T5: the eight types keep it
+			gt.Equal(t, p.Normalize(bt).Background, "red")
+		} else {
+			// T2: every other type drops it
+			gt.Equal(t, p.Normalize(bt).Background, "")
+		}
+	}
+	// T5: a different background is a change of contents
+	gt.False(t, model.BlockProps{Background: "red"}.Equal(model.BlockProps{Background: "blue"}))
+	gt.False(t, model.BlockProps{Background: "red"}.Equal(model.BlockProps{}))
+	a, b := validBlock(), validBlock()
+	b.Props.Background = "green"
+	gt.False(t, model.SameContents(a, b))
+}
+
+func TestBlockPropsBackgroundValidate(t *testing.T) {
+	// T3: palette names and none pass; anything else is refused
+	for _, c := range model.ElementColors {
+		b := validBlock()
+		b.Props.Background = c
+		gt.NoError(t, b.Validate())
+	}
+	gt.NoError(t, validBlock().Validate())
+	for _, c := range []string{"teal", "#ff0000", "Red", "bg-red"} {
+		b := validBlock()
+		b.Props.Background = c
+		err := b.Validate()
+		gt.True(t, errors.Is(err, model.ErrInvalidArgument))
+		gt.True(t, strings.Contains(err.Error(), "gray, brown"))
+	}
+	cell := validBlock()
+	cell.Type, cell.ParentID = model.BlockTableCell, model.NewBlockID()
+	cell.Props = model.BlockProps{RowID: model.LineID(model.NewBlockID()), ColID: model.LineID(model.NewBlockID()), Background: "teal"}
+	gt.True(t, errors.Is(cell.Validate(), model.ErrInvalidArgument))
+}
+
+func TestBlockPropsBackgroundJSON(t *testing.T) {
+	// T17: props written before backgrounds existed read as none and are
+	// written back without the key
+	var p model.BlockProps
+	gt.NoError(t, json.Unmarshal([]byte(`{"level":2}`), &p))
+	gt.Equal(t, p.Background, "")
+	out, err := json.Marshal(p)
+	gt.NoError(t, err)
+	gt.False(t, strings.Contains(string(out), "background"))
+	p.Background = "blue"
+	out, err = json.Marshal(p)
+	gt.NoError(t, err)
+	gt.True(t, strings.Contains(string(out), `"background":"blue"`))
 }
