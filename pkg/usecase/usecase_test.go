@@ -37,14 +37,20 @@ func (c *clock) Advance(d time.Duration) {
 // rules lets a test decide who may use which workspace.
 type rules struct {
 	*workspace.Registry
-	deny map[model.WorkspaceID]map[model.UserID]bool
+	deny   map[model.WorkspaceID]map[model.UserID]bool
+	access map[model.WorkspaceID]map[model.UserID]model.WorkspaceAccess
+	// none makes every workspace refuse everyone.
+	none bool
 }
 
-func (r *rules) Allow(ctx context.Context, u *model.User, ws model.WorkspaceID) (bool, error) {
-	if r.deny[ws][u.ID] {
-		return false, nil
+func (r *rules) Access(ctx context.Context, u *model.User, ws model.WorkspaceID) (model.WorkspaceAccess, error) {
+	if r.none || r.deny[ws][u.ID] {
+		return model.WorkspaceAccess{}, nil
 	}
-	return r.Registry.Allow(ctx, u, ws)
+	if a, ok := r.access[ws][u.ID]; ok {
+		return a, nil
+	}
+	return r.Registry.Access(ctx, u, ws)
 }
 
 type env struct {
@@ -85,6 +91,7 @@ func newEnvWith(t *testing.T, tune func(*usecase.Config), opts ...usecase.Option
 	r := &rules{
 		Registry: workspace.Static(&model.Workspace{ID: wsA, Name: "Alpha", Description: "write runbooks"}, &model.Workspace{ID: wsB, Name: "Beta"}),
 		deny:     map[model.WorkspaceID]map[model.UserID]bool{},
+		access:   map[model.WorkspaceID]map[model.UserID]model.WorkspaceAccess{},
 	}
 	store := attachment.NewMemory()
 	cfg := usecase.Config{
@@ -114,6 +121,14 @@ func (e *env) deny(ws model.WorkspaceID, p *model.Principal) {
 		e.rules.deny[ws] = map[model.UserID]bool{}
 	}
 	e.rules.deny[ws][p.User.ID] = true
+}
+
+// limit gives p the access a, as a workspace's deny rules would.
+func (e *env) limit(ws model.WorkspaceID, p *model.Principal, a model.WorkspaceAccess) {
+	if e.rules.access[ws] == nil {
+		e.rules.access[ws] = map[model.UserID]model.WorkspaceAccess{}
+	}
+	e.rules.access[ws][p.User.ID] = a
 }
 
 func (e *env) home(t *testing.T, ws model.WorkspaceID) model.PaperID {

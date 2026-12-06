@@ -3,6 +3,7 @@ import { Navigate, Route, Routes, useLocation, useMatch, useNavigate, useParams 
 import { ApiError, UNAUTHORIZED, api } from './api/client'
 import { kindOf, rememberKind } from './api/kinds'
 import type { Me, PaperKind, User, PaperView, Sidebar as SidebarData, Workspace, WorkspaceGroup } from './api/types'
+import { accessOf } from './utils/access'
 import { Palette, type Command } from './components/Palette'
 import { Sidebar } from './components/Sidebar'
 import { useTranslation } from './i18n'
@@ -141,9 +142,13 @@ function Shell({ me, workspaces, loaded, onSignOut }: { me: Me; workspaces: Work
   }, [paperId])
   const expand = useMemo(() => new Set(view && view.paper.id === paperId ? (view.path ?? []).map((p) => p.id) : []), [view, paperId])
   const under = view && view.paper.id === paperId && view.paper.visibility === 'public' && !view.is_home && (view.paper.parent_id || view.paper.database_id) ? { id: view.paper.id, title: view.paper.title } : undefined
+  // Where the body may not be written, nothing offers to create a paper.
+  const canCreate = accessOf(workspace).write.body
   const commands: Command[] = [
-    { label: t('newPaper'), icon: '＋', run: () => void create({}) },
-    { label: t('newPrivate'), icon: '🔒', run: () => void create({ visibility: 'private' }) },
+    ...(canCreate ? [
+      { label: t('newPaper'), icon: '＋', run: () => void create({}) },
+      { label: t('newPrivate'), icon: '🔒', run: () => void create({ visibility: 'private' }) },
+    ] : []),
     { label: t('papers'), icon: '☰', run: () => navigate(`/ws/${ws}/papers`) },
     ...(paperId ? [{ label: t('history'), icon: '🕘', run: () => layout.openPanel('history') }] : []),
     { label: t('trash'), icon: '🗑', run: () => navigate(`/ws/${ws}/trash`) },
@@ -161,7 +166,7 @@ function Shell({ me, workspaces, loaded, onSignOut }: { me: Me; workspaces: Work
     <div className={['app', showDrawer ? 'drawer-open' : '', sbHidden ? 'nosb' : '', sbMobile ? 'sb-mobile' : ''].filter(Boolean).join(' ')}>
       {ws && (
         <Sidebar me={me} workspaces={workspaces} ws={ws} data={sidebar} current={paperId ?? (location.pathname === `/ws/${ws}` ? sidebar?.home?.id : undefined)} expand={expand} version={version} active={active}
-          onSearch={() => setPalette(true)} onNew={() => void create({})} onNewInside={(parent) => void create({ parent })} onSignOut={onSignOut} onChanged={onChanged} />
+          onSearch={() => setPalette(true)} onNew={canCreate ? () => void create({}) : undefined} onNewInside={canCreate ? (parent) => void create({ parent }) : undefined} onSignOut={onSignOut} onChanged={onChanged} />
       )}
       <div className="sb-scrim" onClick={() => setSbMobile(false)} />
       {showDrawer && <div className="drawer-scrim" onClick={() => layout.setDrawer(false)} />}
@@ -170,8 +175,8 @@ function Shell({ me, workspaces, loaded, onSignOut }: { me: Me; workspaces: Work
         <Route path="/ws/:ws/p/:paper" element={<PaperRoute me={me} workspaces={workspaces} sidebar={sidebar} onChanged={onChanged} layout={layout} onView={setView} />} />
         <Route path="/ws/:ws/p/:paper/latest" element={<PaperRoute me={me} workspaces={workspaces} sidebar={sidebar} onChanged={onChanged} layout={layout} onView={setView} version="latest" />} />
         <Route path="/ws/:ws/p/:paper/v/:n" element={<PaperRoute me={me} workspaces={workspaces} sidebar={sidebar} onChanged={onChanged} layout={layout} onView={setView} version="n" />} />
-        <Route path="/ws/:ws/papers" element={<PapersPage ws={ws} me={me} homeId={workspace?.home_paper_id} onNew={() => void create({})} onNewPrivate={() => void create({ visibility: 'private' })} layoutTop={<Top title={t('papers')} layout={layout} />} />} />
-        <Route path="/ws/:ws/trash" element={<TrashPage ws={ws} onChanged={onChanged} layoutTop={<Top title={t('trash')} layout={layout} />} />} />
+        <Route path="/ws/:ws/papers" element={<PapersPage ws={ws} me={me} homeId={workspace?.home_paper_id} onNew={canCreate ? () => void create({}) : undefined} onNewPrivate={canCreate ? () => void create({ visibility: 'private' }) : undefined} layoutTop={<Top title={t('papers')} layout={layout} />} />} />
+        <Route path="/ws/:ws/trash" element={<TrashPage ws={ws} canRestore={canCreate} onChanged={onChanged} layoutTop={<Top title={t('trash')} layout={layout} />} />} />
         <Route path="/ws/:ws/search" element={<Navigate to={`/ws/${ws}`} replace />} />
         <Route path="/tokens" element={<Navigate to="/settings" replace />} />
         <Route path="/settings" element={<SettingsPage me={me} layoutTop={<Top title={t('settings')} layout={layout} />} />} />

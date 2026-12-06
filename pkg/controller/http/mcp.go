@@ -182,6 +182,23 @@ type mcpWorkspace struct {
 	Rules       string            `json:"rules,omitempty"`
 	Language    string            `json:"language,omitempty"`
 	HomePaperID model.PaperID     `json:"home_paper_id"`
+	Access      mcpAccess         `json:"access"`
+}
+
+// mcpAccess is model.WorkspaceAccess as JSON, spelled out for the tool's
+// output schema.
+type mcpAccess struct {
+	Write mcpWriteAccess `json:"write" jsonschema:"what you may write in the workspace"`
+}
+
+type mcpWriteAccess struct {
+	Body    bool `json:"body" jsonschema:"the body: blocks, titles, papers, versions and database items (everything but comments and HTML)"`
+	Comment bool `json:"comment" jsonschema:"comments"`
+	HTML    bool `json:"html" jsonschema:"HTML: HTML papers and html and svg blocks"`
+}
+
+func mcpAccessOf(a model.WorkspaceAccess) mcpAccess {
+	return mcpAccess{Write: mcpWriteAccess{Body: a.WriteBody, Comment: a.WriteComment, HTML: a.WriteHTML}}
 }
 
 type mcpWorkspacesOut struct {
@@ -540,7 +557,7 @@ func (s *Server) registerMCPTools(server *mcp.Server) {
 			return out, nil
 		})
 
-	addTool(server, "papers_list_workspaces", "List the workspaces you can use, with their rules.",
+	addTool(server, "papers_list_workspaces", "List the workspaces you can use, with their rules and what you may write there (access.write: body, comment, html).",
 		func(ctx context.Context, p *model.Principal, _ mcpEmpty) (mcpWorkspacesOut, error) {
 			list, _, err := s.uc.ListWorkspaces(ctx, p)
 			if err != nil {
@@ -548,7 +565,7 @@ func (s *Server) registerMCPTools(server *mcp.Server) {
 			}
 			out := mcpWorkspacesOut{Workspaces: []mcpWorkspace{}}
 			for _, v := range list {
-				out.Workspaces = append(out.Workspaces, mcpWorkspace{ID: v.ID, Name: v.Name, Rules: v.Description, Language: v.Language, HomePaperID: v.HomePaperID})
+				out.Workspaces = append(out.Workspaces, mcpWorkspace{ID: v.ID, Name: v.Name, Rules: v.Description, Language: v.Language, HomePaperID: v.HomePaperID, Access: mcpAccessOf(v.Access)})
 			}
 			return out, nil
 		})

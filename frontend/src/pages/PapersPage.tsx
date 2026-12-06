@@ -14,7 +14,7 @@ import { isSet, readFilters, toQuery, type Filters } from './papersFilters'
 type Open = { kind: 'creator' | 'visibility' | 'sort'; anchor: HTMLElement }
 
 /** Every paper, filtered; by default my unfiled ones (spec: R11). The filters live in the URL. */
-export function PapersPage({ ws, me, homeId, onNew, onNewPrivate, layoutTop }: { ws: string; me: Me; homeId?: string; onNew: () => void; onNewPrivate: () => void; layoutTop: React.ReactNode }) {
+export function PapersPage({ ws, me, homeId, onNew, onNewPrivate, layoutTop }: { ws: string; me: Me; homeId?: string; onNew?: () => void; onNewPrivate?: () => void; layoutTop: React.ReactNode }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
@@ -91,8 +91,8 @@ export function PapersPage({ ws, me, homeId, onNew, onNewPrivate, layoutTop }: {
             {rows && <span className="muted">{t('nItems', { n: `${rows.length}${next ? '+' : ''}` })}</span>}
           </div>
           <div className="plh-acts">
-            <button type="button" className="btn pl-private" onClick={onNewPrivate} aria-label={t('newPrivate')} title={t('newPrivate')}>🔒<span className="pl-lbl"> {t('newPrivate')}</span></button>
-            <button type="button" className="btn primary" onClick={onNew}>＋ {t('newPaper')}</button>
+            {onNewPrivate && <button type="button" className="btn pl-private" onClick={onNewPrivate} aria-label={t('newPrivate')} title={t('newPrivate')}>🔒<span className="pl-lbl"> {t('newPrivate')}</span></button>}
+            {onNew && <button type="button" className="btn primary" onClick={onNew}>＋ {t('newPaper')}</button>}
           </div>
         </div>
         <div className="ptabs" role="tablist" aria-label={t('place')}>

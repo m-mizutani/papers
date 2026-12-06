@@ -11,7 +11,7 @@ import { paperIcon } from '../utils/icon'
 const DAY = 24 * 60 * 60 * 1000
 
 /** My papers in the trash; they are deleted for good after 30 days. */
-export function TrashPage({ ws, onChanged, layoutTop }: { ws: string; onChanged: () => void; layoutTop: React.ReactNode }) {
+export function TrashPage({ ws, canRestore, onChanged, layoutTop }: { ws: string; canRestore: boolean; onChanged: () => void; layoutTop: React.ReactNode }) {
   const { t } = useTranslation()
   const toast = useToast()
   const [papers, setPapers] = useState<TrashItem[]>()
@@ -45,7 +45,7 @@ export function TrashPage({ ws, onChanged, layoutTop }: { ws: string; onChanged:
                     {' · '}{tParts('createdBy', { name: <ActorMention actor={p.created_by} /> })}
                   </div>
                 </div>
-                <button type="button" className="btn sm" onClick={() => void restore(p.id)}>{t('restoreFromTrash')}</button>
+                {canRestore && <button type="button" className="btn sm" onClick={() => void restore(p.id)}>{t('restoreFromTrash')}</button>}
               </div>
             ))}
           </div>

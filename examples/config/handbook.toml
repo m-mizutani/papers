@@ -1,0 +1,9 @@
+# A workspace most people only read and comment on; see handbook.rego.
+[workspace]
+id = "handbook"
+name = "Handbook"
+description = "The team handbook. Ask in a comment when something is unclear."
+emoji = "📘"
+
+[authz]
+policy = ["handbook.rego"]

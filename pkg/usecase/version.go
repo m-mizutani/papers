@@ -544,10 +544,14 @@ func (u *UseCases) RestoreVersion(ctx context.Context, p *model.Principal, ws mo
 	if number < 1 {
 		return nil, goerr.Wrap(model.ErrInvalidArgument, "version is required")
 	}
+	allowHTML, err := u.htmlAllowed(ctx, p, ws)
+	if err != nil {
+		return nil, err
+	}
 	now := u.now()
 	var result *BatchResult
 	var jobs []*model.Job
-	err := u.repo.RunTx(ctx, ws, func(tx interfaces.Tx) error {
+	err = u.repo.RunTx(ctx, ws, func(tx interfaces.Tx) error {
 		paper, err := tx.GetPaper(id)
 		if err != nil {
 			return goerr.Wrap(err, "failed to get paper")
@@ -573,7 +577,7 @@ func (u *UseCases) RestoreVersion(ctx context.Context, p *model.Principal, ws mo
 			orig: map[model.BlockID]*model.Block{}, created: map[model.BlockID]bool{},
 			touched: map[model.BlockID]*model.Block{}, refs: map[string]string{},
 			others: map[model.PaperID]*model.Paper{}, bytes: map[model.BlockID]int{},
-			result: &BatchResult{}, unbounded: true,
+			result: &BatchResult{}, unbounded: true, denyHTML: !allowHTML,
 		}
 		cur := map[model.BlockID]*model.Block{}
 		for _, b := range current {

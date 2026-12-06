@@ -43,6 +43,9 @@ func listed(p *model.Principal, q *model.Paper) bool {
 type WorkspaceView struct {
 	*model.Workspace
 	HomePaperID model.PaperID `json:"home_paper_id"`
+	// Access is what the principal may write in the workspace, after the
+	// token has narrowed it.
+	Access model.WorkspaceAccess `json:"access"`
 	// LastOpened is the paper the principal opened last in the workspace,
 	// nil when there is none or it can no longer be shown. Only
 	// ListWorkspaces fills it.
@@ -66,7 +69,8 @@ func (u *UseCases) ListWorkspaces(ctx context.Context, p *model.Principal) ([]*W
 	var out []*WorkspaceView
 	allowed := map[model.WorkspaceID]bool{}
 	for _, w := range u.workspaces.List() {
-		if _, err := u.workspaceFor(ctx, p, w.ID); err != nil {
+		_, access, err := u.accessFor(ctx, p, w.ID)
+		if err != nil {
 			continue
 		}
 		home, err := u.homeID(ctx, w.ID)
@@ -74,7 +78,7 @@ func (u *UseCases) ListWorkspaces(ctx context.Context, p *model.Principal) ([]*W
 			return nil, nil, err
 		}
 		allowed[w.ID] = true
-		out = append(out, &WorkspaceView{Workspace: w, HomePaperID: home})
+		out = append(out, &WorkspaceView{Workspace: w, HomePaperID: home, Access: access})
 	}
 	if err := u.fillLastOpened(ctx, p, out); err != nil {
 		return nil, nil, err
@@ -135,7 +139,7 @@ func (u *UseCases) fillLastOpened(ctx context.Context, p *model.Principal, views
 }
 
 func (u *UseCases) GetWorkspace(ctx context.Context, p *model.Principal, ws model.WorkspaceID) (*WorkspaceView, error) {
-	w, err := u.workspaceFor(ctx, p, ws)
+	w, access, err := u.accessFor(ctx, p, ws)
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +147,7 @@ func (u *UseCases) GetWorkspace(ctx context.Context, p *model.Principal, ws mode
 	if err != nil {
 		return nil, err
 	}
-	return &WorkspaceView{Workspace: w, HomePaperID: home}, nil
+	return &WorkspaceView{Workspace: w, HomePaperID: home, Access: access}, nil
 }
 
 // PaperView is a paper with where it sits.

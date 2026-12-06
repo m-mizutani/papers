@@ -181,7 +181,7 @@ func TestResetDemoWritesTheSamplesAfterDeleting(t *testing.T) {
 	gt.NoError(t, err)
 	gt.Equal(t, *calls, 1)
 	gt.Equal(t, *opened, 1)
-	gt.Equal(t, workspaceRecords(t, repo), 2)
+	gt.Equal(t, workspaceRecords(t, repo), 3)
 	gt.S(t, out).Contains("seeded   product  16 sample papers\n")
 	gt.S(t, out).Contains("seeded   security  16 sample papers\n")
 	gt.True(t, strings.Index(out, "deleted 2 documents in total") < strings.Index(out, "seeded   "))

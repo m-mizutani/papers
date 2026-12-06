@@ -16,6 +16,7 @@ import (
 
 	"github.com/m-mizutani/papers/pkg/domain/interfaces"
 	"github.com/m-mizutani/papers/pkg/domain/model"
+	"github.com/m-mizutani/papers/pkg/usecase/markdown"
 	"github.com/m-mizutani/papers/pkg/utils/logging"
 )
 
@@ -65,6 +66,11 @@ func (u *UseCases) CreatePaper(ctx context.Context, p *model.Principal, ws model
 	}
 	kind := in.Kind.Or()
 	if kind == model.PaperKindHTML {
+		if ok, err := u.htmlAllowed(ctx, p, ws); err != nil {
+			return nil, err
+		} else if !ok {
+			return nil, htmlDenied(ws)
+		}
 		if in.Markdown != "" {
 			return nil, goerr.Wrap(model.ErrInvalidArgument, "an HTML paper has no Markdown; give html")
 		}
@@ -75,6 +81,15 @@ func (u *UseCases) CreatePaper(ctx context.Context, p *model.Principal, ws model
 		return nil, goerr.Wrap(model.ErrInvalidArgument, "html is only for an HTML paper (kind html)")
 	} else if len(in.Databases) > 0 {
 		return nil, goerr.Wrap(model.ErrInvalidArgument, "databases is only for an HTML paper (kind html)")
+	}
+	if in.Markdown != "" && markdownWritesHTML(in.Markdown) {
+		// Refused before the paper exists, so a refused body leaves no
+		// empty paper behind.
+		if ok, err := u.htmlAllowed(ctx, p, ws); err != nil {
+			return nil, err
+		} else if !ok {
+			return nil, htmlDenied(ws)
+		}
 	}
 	if kind == model.PaperKindDatabase {
 		if in.Visibility == model.VisibilityPrivate {
@@ -401,4 +416,14 @@ func (u *UseCases) CanSee(ctx context.Context, p *model.Principal, ws model.Work
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// markdownWritesHTML reports whether the Markdown makes an html or svg block.
+func markdownWritesHTML(src string) bool {
+	for _, d := range markdown.Parse(src) {
+		if d.Type.RunsScripts() {
+			return true
+		}
+	}
+	return false
 }

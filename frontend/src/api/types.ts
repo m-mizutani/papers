@@ -33,8 +33,23 @@ export interface Workspace {
   home_paper_id: string
   /** What AI-authored HTML drawn in a sandboxed frame may do here. */
   sandbox?: { external_resources: boolean }
+  /**
+   * What the user may write here: the workspace's rule, narrowed by the
+   * token. Reading is allowed when the workspace is listed at all.
+   */
+  access: WorkspaceAccess
   /** The paper the user opened last in this workspace, if it can still be shown. */
   last_opened?: { paper_id: string; title: string; opened_at: string } | null
+}
+
+export interface WorkspaceAccess {
+  write: {
+    /** The body: everything but comments and HTML. */
+    body: boolean
+    comment: boolean
+    /** HTML papers, html and svg blocks. */
+    html: boolean
+  }
 }
 
 export interface WorkspaceGroup {
