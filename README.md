@@ -126,9 +126,13 @@ included, so a workspace's TOML and Rego files can share a directory
 links below the directory are not followed.
 
 The policy is Rego in package `papers.authz` defining a boolean `allow`; the
-input is `{"workspace": {"id"}, "user": {"id", "email", "domain"}}`. Decisions
-are cached for 60 seconds; an error denies. Everything is validated at
-startup and a bad file stops the server. `--global-config` groups workspaces
+input is `{"workspace": {"id"}, "user": {"id", "email", "domain", "anonymous"}}`.
+It may also take writes away from those it allows with the optional booleans
+`deny.write.body` (everything but comments, HTML included),
+`deny.write.comment` and `deny.write.html` (HTML papers, html and svg blocks);
+see `examples/config/handbook.rego`. Decisions are cached for 60 seconds; an
+error, including any other value under `deny`, denies. The files are
+validated at startup and a bad file stops the server. `--global-config` groups workspaces
 in the sidebar (see `examples/global.toml`).
 
 ## Configuration

@@ -5,9 +5,11 @@
 //
 // Access has two parts (docs/model.md, "Access"): whether the principal
 // may use the workspace (the workspace's rule, narrowed by the token), and
-// whether the paper is public or the principal's own private paper. A
-// principal that may not see something gets ErrNotFound; one that may see but
-// not write (a read-only token) gets ErrPermissionDenied.
+// whether the paper is public or the principal's own private paper. The
+// workspace's rule may also forbid writing the body, comments or HTML
+// (deny.write). A principal that may not see something gets ErrNotFound; one
+// that may see but not write (a read-only token, or a forbidden write) gets
+// ErrPermissionDenied.
 package usecase
 
 import (
@@ -172,33 +174,80 @@ func readOnly() error {
 
 // workspaceFor returns the workspace if the principal may use it.
 func (u *UseCases) workspaceFor(ctx context.Context, p *model.Principal, id model.WorkspaceID) (*model.Workspace, error) {
+	ws, _, err := u.accessFor(ctx, p, id)
+	return ws, err
+}
+
+// accessFor returns the workspace and what the principal may do in it: the
+// workspace's rule, narrowed by the token. One who may not use it gets
+// ErrNotFound.
+func (u *UseCases) accessFor(ctx context.Context, p *model.Principal, id model.WorkspaceID) (*model.Workspace, model.WorkspaceAccess, error) {
 	if err := requirePrincipal(p); err != nil {
-		return nil, err
+		return nil, model.WorkspaceAccess{}, err
 	}
 	ws, ok := u.workspaces.Get(id)
 	if !ok || !p.TokenAllows(id) {
-		return nil, notFound("workspace", id)
+		return nil, model.WorkspaceAccess{}, notFound("workspace", id)
 	}
-	allow, err := u.workspaces.Allow(ctx, p.User, id)
+	access, err := u.workspaces.Access(ctx, p.User, id)
 	if err != nil {
 		// The decision could not be made: deny, and keep the cause.
 		logging.From(ctx).Error("failed to evaluate workspace rule", slog.String("workspace", string(id)), logging.ErrAttr(err))
-		return nil, notFound("workspace", id)
+		return nil, model.WorkspaceAccess{}, notFound("workspace", id)
 	}
-	if !allow {
-		return nil, notFound("workspace", id)
+	if !access.Read {
+		return nil, model.WorkspaceAccess{}, notFound("workspace", id)
 	}
-	return ws, nil
+	if !p.CanWrite() {
+		access = access.ReadOnly()
+	}
+	return ws, access, nil
 }
 
-// writableWorkspace is workspaceFor plus the token's write scope.
+// writeKind is a kind of write a workspace's rule may forbid.
+type writeKind int
+
+const (
+	writeBody writeKind = iota
+	writeComment
+	writeHTML
+)
+
+// requireWrite refuses a write of the kind that the access does not allow:
+// a read-only token, or the workspace's deny.write rules.
+func requireWrite(p *model.Principal, ws model.WorkspaceID, access model.WorkspaceAccess, kind writeKind) error {
+	if !p.CanWrite() {
+		return readOnly()
+	}
+	switch kind {
+	case writeComment:
+		if !access.WriteComment {
+			return goerr.Wrap(model.ErrPermissionDenied, "this workspace does not let you write comments", goerr.V("workspace_id", ws))
+		}
+	case writeHTML:
+		if !access.WriteHTML {
+			return htmlDenied(ws)
+		}
+	default:
+		if !access.WriteBody {
+			return goerr.Wrap(model.ErrPermissionDenied, "this workspace only lets you read (and comment, if allowed)", goerr.V("workspace_id", ws))
+		}
+	}
+	return nil
+}
+
+func htmlDenied(ws model.WorkspaceID) error {
+	return goerr.Wrap(model.ErrPermissionDenied, "this workspace does not let you write HTML or SVG", goerr.V("workspace_id", ws))
+}
+
+// writableWorkspace is workspaceFor plus the permission to write the body.
 func (u *UseCases) writableWorkspace(ctx context.Context, p *model.Principal, id model.WorkspaceID) (*model.Workspace, error) {
-	ws, err := u.workspaceFor(ctx, p, id)
+	ws, access, err := u.accessFor(ctx, p, id)
 	if err != nil {
 		return nil, err
 	}
-	if !p.CanWrite() {
-		return nil, readOnly()
+	if err := requireWrite(p, id, access, writeBody); err != nil {
+		return nil, err
 	}
 	return ws, nil
 }
@@ -259,15 +308,24 @@ func (u *UseCases) paperFor(ctx context.Context, p *model.Principal, wsID model.
 	return ws, paper, nil
 }
 
-// writablePaper is paperFor plus the token's write scope, and refuses
-// trashed papers (they must be restored first).
+// writablePaper is paperFor plus the permission to write the body, and
+// refuses trashed papers (they must be restored first).
 func (u *UseCases) writablePaper(ctx context.Context, p *model.Principal, wsID model.WorkspaceID, id model.PaperID) (*model.Workspace, *model.Paper, error) {
+	return u.writablePaperFor(ctx, p, wsID, id, writeBody)
+}
+
+// writablePaperFor is writablePaper for a write of the given kind.
+func (u *UseCases) writablePaperFor(ctx context.Context, p *model.Principal, wsID model.WorkspaceID, id model.PaperID, kind writeKind) (*model.Workspace, *model.Paper, error) {
 	ws, paper, err := u.paperFor(ctx, p, wsID, id)
 	if err != nil {
 		return nil, nil, err
 	}
-	if !p.CanWrite() {
-		return nil, nil, readOnly()
+	_, access, err := u.accessFor(ctx, p, wsID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := requireWrite(p, wsID, access, kind); err != nil {
+		return nil, nil, err
 	}
 	if paper.IsTrashed() {
 		return nil, nil, goerr.Wrap(model.ErrInvalidArgument, "the paper is in the trash; restore it first", goerr.V("paper_id", id))

@@ -17,6 +17,8 @@ import { MOD_LABEL, isEnter } from '../utils/keyboard'
 import { paperIcon } from '../utils/icon'
 import { IconPicker } from '../components/IconPicker'
 import { NO_AUTOFILL } from '../utils/autofill'
+import { accessOf } from '../utils/access'
+import { AccessNote } from '../components/AccessNote'
 import { parseNumberInput } from '../api/values'
 import { userTimeZone } from '../utils/timezone'
 import { useDocumentTitle } from '../utils/documentTitle'
@@ -72,7 +74,7 @@ const complete = (c: FilterCondition) =>
   c.op === 'is_empty' || c.op === 'is_not_empty' || (c.elements?.length ?? 0) > 0 || (c.users?.length ?? 0) > 0 || (c.papers?.length ?? 0) > 0 ||
   !!c.date || !!c.text || (!!c.from && !!c.to) || typeof c.number === 'number'
 
-export function DatabasePage({ ws, paperId, me, sidebar, onChanged, layout }: {
+export function DatabasePage({ ws, paperId, me, workspaces, sidebar, onChanged, layout }: {
   ws: string
   paperId: string
   me: Me
@@ -442,7 +444,9 @@ export function DatabasePage({ ws, paperId, me, sidebar, onChanged, layout }: {
   const db = state?.db
   const rows = state ? visibleRows(state) : []
 
-  const canEdit = !!db && !db.deleted_at && !db.job_id
+  // What the workspace lets the user write (its rule, narrowed by the token).
+  const access = accessOf(workspaces.find((w) => w.id === ws))
+  const canEdit = !!db && !db.deleted_at && !db.job_id && access.write.body
   const favorite = !!sidebar?.favorites.some((f) => f.id === paperId)
   const syncState = conn !== 'open' ? 'off' : sending > 0 ? 'busy' : ''
   const editingProp = colMenu ? propOf(colMenu.prop) : undefined
@@ -477,7 +481,8 @@ export function DatabasePage({ ws, paperId, me, sidebar, onChanged, layout }: {
       { label: t('copyLink'), icon: '🔗', onSelect: () => void navigator.clipboard?.writeText(`${window.location.origin}/ws/${ws}/p/${paperId}`).then(() => toast(t('copied')), () => undefined) },
       ...(canEdit ? [{ label: t('changeIcon'), icon: paperIcon(db), onSelect: () => setIconPick(iconRef.current ?? document.body) }] : []),
       { label: t('exportMarkdown'), icon: '⇩', onSelect: () => { window.location.href = api.markdownURL(ws, paperId) } },
-      '-',
+      ...(access.write.body ? [
+      '-' as const,
       db.archived_at
         ? { label: t('unarchive'), icon: '🗄', onSelect: () => void api.archive(ws, paperId, false, true).then(() => { toast(t('unarchivedDone')); onChanged(); void load() }, (e: unknown) => failed(e, () => undefined)) }
         : { label: t('archive'), icon: '🗄', onSelect: () => void api.archive(ws, paperId, true, true).then(() => { toast(t('archivedDone')); onChanged(); void load() }, (e: unknown) => failed(e, () => undefined)) },
@@ -489,6 +494,7 @@ export function DatabasePage({ ws, paperId, me, sidebar, onChanged, layout }: {
           navigate(db.parent_id ? `/ws/${ws}/p/${db.parent_id}` : `/ws/${ws}/papers`)
         }, (e: unknown) => failed(e, () => undefined)),
       },
+      ] : []),
       '-',
       { note: t('createdBy', { name: actorName(db.created_by) }) },
     ]
@@ -541,6 +547,7 @@ export function DatabasePage({ ws, paperId, me, sidebar, onChanged, layout }: {
                   onChange={(e) => setTitle(e.target.value.replace(/\n/g, ''))}
                   onBlur={(e) => saveTitle(e.target.value)}
                   onKeyDown={(e) => { if (isEnter(e)) { e.preventDefault(); e.currentTarget.blur() } }} />
+                <AccessNote access={access} />
 
                 <div className="dbtools" role="toolbar" aria-label={t('database')}>
                   <button type="button" className="btn ghost sm" onClick={(e) => sortMenu(e.currentTarget)}>⇅ {t('sortItems')}</button>

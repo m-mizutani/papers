@@ -322,6 +322,11 @@ func (u *UseCases) copyStep(ctx context.Context, j *model.Job) error {
 		return err
 	}
 	dst := j.Target.WorkspaceID
+	if it.Cursor == 0 && src.hasHTML() {
+		if err := u.checkMoveHTML(ctx, j, dst); err != nil {
+			return err
+		}
+	}
 	now := u.now()
 	advance := func(n int, copied bool) error {
 		return u.commitStep(ctx, j, func(c *stepCtx) error {
@@ -751,6 +756,25 @@ func (u *UseCases) moveAcross(ctx context.Context, p *model.Principal, paper *mo
 	if _, err := u.writableWorkspace(ctx, p, in.Workspace); err != nil {
 		return nil, err
 	}
+	// HTML in the paper itself (an HTML paper, or html and svg blocks) is
+	// refused at once; HTML further down, and in the paper's latest version,
+	// is found while copying (copyStep), since the subtree has no bound.
+	if ok, err := u.htmlAllowed(ctx, p, in.Workspace); err != nil {
+		return nil, err
+	} else if !ok {
+		if paper.IsHTML() {
+			return nil, htmlDenied(in.Workspace)
+		}
+		blocks, err := u.repo.ListBlocks(ctx, paper.WorkspaceID, paper.ID)
+		if err != nil {
+			return nil, goerr.Wrap(err, "failed to read blocks", goerr.V("paper_id", paper.ID))
+		}
+		for _, b := range blocks {
+			if b.Type.RunsScripts() {
+				return nil, htmlDenied(in.Workspace)
+			}
+		}
+	}
 	parent, err := u.parentFor(ctx, p, in.Workspace, in.Parent)
 	if err != nil {
 		return nil, err
@@ -758,4 +782,40 @@ func (u *UseCases) moveAcross(ctx context.Context, p *model.Principal, paper *mo
 	j := u.newJob(p.Actor(), paper.WorkspaceID, model.JobMove, paper.ID, u.now())
 	j.Target = &model.JobTarget{WorkspaceID: in.Workspace, ParentID: parent.ID, After: in.After}
 	return u.treeJob(ctx, j)
+}
+
+// hasHTML reports whether the copy of the paper would hold HTML: it is an
+// HTML paper, or its blocks or its latest version's blocks run scripts.
+func (s *moveSource) hasHTML() bool {
+	if s.paper.IsHTML() {
+		return true
+	}
+	for _, b := range s.blocks {
+		if b.Type.RunsScripts() {
+			return true
+		}
+	}
+	for _, sn := range s.snaps {
+		if sn.Type.RunsScripts() {
+			return true
+		}
+	}
+	return false
+}
+
+// checkMoveHTML refuses to copy HTML into a workspace that does not let the
+// mover write HTML. The failure is permanent, so the move rolls back.
+func (u *UseCases) checkMoveHTML(ctx context.Context, j *model.Job, dst model.WorkspaceID) error {
+	user, err := u.repo.GetUser(ctx, j.CreatedBy.UserID)
+	if err != nil {
+		return goerr.Wrap(err, "failed to read the mover", goerr.V("user_id", j.CreatedBy.UserID))
+	}
+	access, err := u.workspaces.Access(ctx, user, dst)
+	if err != nil {
+		return goerr.Wrap(err, "failed to evaluate the target's rule", goerr.V("workspace_id", dst))
+	}
+	if !access.WriteHTML {
+		return goerr.Wrap(htmlDenied(dst), "the moved subtree holds HTML", goerr.V("job_id", j.ID))
+	}
+	return nil
 }

@@ -22,7 +22,8 @@ function TreeItem({ ws, paper, depth, current, expand, version, label, icon, onU
   label?: string
   icon?: string
   onUnfavorite?: () => void
-  onNewInside: (parent: string) => void
+  /** Absent where the user may not write the body. */
+  onNewInside?: (parent: string) => void
 }) {
   const { t } = useTranslation()
   // A database's items do not show in the tree.
@@ -48,7 +49,7 @@ function TreeItem({ ws, paper, depth, current, expand, version, label, icon, onU
         <span className="ticon" aria-hidden>{icon ?? paperIcon(paper)}</span>
         <Link className="tl" to={to} onClick={() => rememberKind(paper.id, paper.kind)}>{label ?? (paper.title || t('untitled'))}</Link>
         <span className="ta">
-          {canHaveChildren && <button type="button" title={t('newInside', { title: label ?? (paper.title || t('untitled')) })} aria-label={t('newInside', { title: label ?? (paper.title || t('untitled')) })} onClick={() => onNewInside(paper.id)}>＋</button>}
+          {canHaveChildren && onNewInside && <button type="button" title={t('newInside', { title: label ?? (paper.title || t('untitled')) })} aria-label={t('newInside', { title: label ?? (paper.title || t('untitled')) })} onClick={() => onNewInside(paper.id)}>＋</button>}
           {onUnfavorite && <button type="button" title={t('removeFavorite')} aria-label={t('removeFavorite')} onClick={onUnfavorite}>✕</button>}
         </span>
       </div>
@@ -76,8 +77,9 @@ export function Sidebar({ me, workspaces, ws, data, current, expand, version, ac
   version: number
   active?: 'papers' | 'trash' | 'settings'
   onSearch: () => void
-  onNew: () => void
-  onNewInside: (parent: string) => void
+  /** Absent where the user may not write the body, as onNewInside. */
+  onNew?: () => void
+  onNewInside?: (parent: string) => void
   onSignOut: () => void
   onChanged: () => void
 }) {
@@ -121,9 +123,11 @@ export function Sidebar({ me, workspaces, ws, data, current, expand, version, ac
         <button type="button" className="sb-row" onClick={onSearch}>
           <span className="ic" aria-hidden>⌕</span><span className="lbl">{t('search')}</span><span className="kbd">{MOD_LABEL}K</span>
         </button>
-        <button type="button" className="sb-row" onClick={onNew}>
-          <span className="ic" aria-hidden>＋</span><span className="lbl">{t('newPaper')}</span>
-        </button>
+        {onNew && (
+          <button type="button" className="sb-row" onClick={onNew}>
+            <span className="ic" aria-hidden>＋</span><span className="lbl">{t('newPaper')}</span>
+          </button>
+        )}
       </div>
       <div className="sb-scroll">
         {data?.home && (

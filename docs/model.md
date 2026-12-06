@@ -74,7 +74,7 @@ erDiagram
   Workspace {
     string id "name, never changes"
     string description "rules for AI"
-    rego authz "returns allow"
+    rego authz "returns allow and deny.write"
   }
   Paper {
     string ID
@@ -152,7 +152,7 @@ Write procedures as numbered lists and put commands in code blocks.
 emoji       = "🛡️"
 language    = "en"                  # optional
 
-[authz]                              # who may use this workspace (returns allow)
+[authz]                              # who may use it (allow) and what they may not write (deny.write)
 policy = ["security.rego"]          # relative to this file
 
 [sandbox]                            # optional: what AI-authored HTML may do here
@@ -164,7 +164,7 @@ external_resources = true            # default false
 - **description**: What the workspace collects and how to write in it. Shown to people as a description, and given to AI as "this workspace's rules" by MCP's `papers_guide` and with read and write results.
 - **emoji / color**: A mark on screen; one or the other.
 - **language**: The default language AI writes in (optional).
-- **authz**: The rule for who may use this workspace: Rego returning `allow` (true / false) ([Access](#access)).
+- **authz**: The rule for who may use this workspace: Rego returning `allow` (true / false), and optionally the writes it forbids to them, `deny.write.body`, `deny.write.comment` and `deny.write.html` ([Access](#access)).
 - **sandbox.external_resources**: Whether AI-authored HTML drawn in a sandboxed frame (HTML papers, `html` and `svg` blocks) may load anything from other hosts (scripts, styles, images, fonts, connections). Optional, false when absent, which keeps the HTML to what it embeds ([D20](#d20-html-papers-decided-2026-11-23), [D24](#d24-html-reads-and-writes-the-databases-it-is-connected-to-decided-2026-11-27)).
 
 
@@ -605,30 +605,48 @@ A person appears in three places, shown the same way everywhere as "@name": a **
 
 ## Access
 
-**There are no roles**. Only two things decide: whether one may use the workspace (the configured rule) and whether the paper is public or private. There is no viewer / editor / owner distinction and no per-paper assignment.
+**There are no roles**. Only two things decide: whether one may use the workspace, and which kinds of write it forbids (the configured rule), and whether the paper is public or private. There is no viewer / editor / owner distinction and no per-paper assignment.
 
 ### How it is decided
 
 1.  **May one use the workspace**: whether the Rego in the workspace configuration's `[authz]` returns `allow` (as in hecatoncheires). The input is the workspace and the user (ID, email, domain, and whether the user is anonymous). An anonymous user's domain is `anonymous.invalid`, so rules written with real domains keep them out; `allow if input.user.anonymous` lets them in. There are no user groups for now ([D14](#d14-no-groups-for-now-decided)), so rules are written with emails or domains. A workspace without a rule: [D12](#d12-a-workspace-without-a-rule-is-open-to-everyone-signed-in-decided-a).
-2.  **May one use the paper**:
+2.  **What the workspace forbids**: the same rule may forbid kinds of write to those it allows, with booleans that are false when not defined ([D28](#d28-a-workspace-may-forbid-kinds-of-write-decided-2026-12-06)):
+
+    | Rule                 | Forbids                                                                                       |
+    |----------------------|-----------------------------------------------------------------------------------------------|
+    | `deny.write.body`    | The body: every write except comments (blocks, titles, icons, papers, versions, moves, archive, trash, uploads, presence, database items), and HTML with it |
+    | `deny.write.comment` | Comments: `insert_comment`, `update_comment`, `delete_comment`, `resolve_comment`              |
+    | `deny.write.html`    | HTML: HTML papers, and `html` and `svg` blocks (creating them, or changing their type, document, attachment or connected databases) |
+
+    The body and comments do not overlap, and HTML is part of the body. Reading is never forbidden by `deny`; `allow` alone says who may read. Anything else under `deny` (`deny.read`, a misspelt `deny.write.htm`, `deny.write` as a boolean) or a value that is not a boolean is an error when the rule is evaluated, so the workspace is refused to that user until the rule is fixed; loading the configuration does not check it, since the values depend on the input.
+
+    ```rego
+    package papers.authz
+
+    allow := true                                    # everyone may read
+    deny.write.body if not endswith(input.user.email, "@example.com")
+    deny.write.html if input.user.anonymous
+    ```
+3.  **May one use the paper**:
     - public → anyone who may use the workspace may read and write it (the home included)
     - private → only when one may use the workspace and is the creator
-3.  **Narrowed by the token**: a read-only token cannot write, and nothing outside the allowed workspaces can be used. A token never extends what its user can do.
+4.  **Narrowed by the token**: a read-only token cannot write, and nothing outside the allowed workspaces can be used. A token never extends what its user can do.
 
-Decisions are cached briefly per instance (60 seconds, as in hecatoncheires), and anything that cannot be decided is refused.
+The rule is evaluated once per user and workspace and the result (`WorkspaceAccess`: may read, may write the body, comments, HTML) is cached briefly per instance (60 seconds, as in hecatoncheires); anything that cannot be decided is refused. The REST and MCP listings of workspaces carry the result as `access.write.body / comment / html`, narrowed by the token, so clients can hide what would be refused.
 
 ### Conditions per operation
 
 | Operation                                                                          | Condition                                                                                                                   |
 |------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------|
 | Read a paper, see its history, receive changes, find it in search, see it in lists | May use the paper (public: may use the workspace; private: the creator)                                                     |
-| Create a paper                                                                     | May use the workspace (with a token that can write)                                                                         |
-| Write blocks, change the title                                                     | May use the paper (with a token that can write)                                                                             |
-| Create a child, move                                                               | May use every paper involved (old parent, new parent, the paper moved); across workspaces, may also use the target          |
+| Create a paper                                                                     | May use the workspace and write the body (with a token that can write); an HTML paper also needs HTML                        |
+| Write blocks, change the title                                                     | May use the paper and write the body (with a token that can write); HTML needs HTML. A batch is refused whole when one of its ops is |
+| Write comments                                                                     | May use the paper and write comments (with a token that can write); a batch with comments and body ops needs both           |
+| Create a child, move                                                               | May use every paper involved (old parent, new parent, the paper moved) and write the body; across workspaces, may also use the target and write its body, and HTML when the subtree holds any (an HTML paper is refused at once; HTML further down fails the job, which rolls back) |
 | Save a version                                                                     | May use the paper (with a token that can write; AI too)                                                                     |
 | Change visibility                                                                  | The creator only                                                                                                            |
 | Delete a paper (to the trash with its subtree, restore, purge)                     | The creator only, and if it has a subtree everything below is theirs too ([D18](#d18-only-the-creator-deletes-others-archive-decided-inviting-to-private-papers-later)). The home cannot be deleted |
-| Archive, unarchive                                                                 | Anyone who may use the paper. The home cannot be archived                                                                   |
+| Archive, unarchive                                                                 | Anyone who may use the paper and write the body. The home cannot be archived                                                |
 | Decide workspaces and who may use them                                             | Whoever can change the configuration files (deploy rights; not possible from the UI)                                        |
 
 ### No system administrators
@@ -638,7 +656,9 @@ No one inside papers can do anything beyond the rules and visibility. Everything
 - Users are stopped at the sign-in (their Google account) or by the rules. The papers UI has no user management.
 - A private paper whose creator is gone can be opened by no one ([D18](#d18-only-the-creator-deletes-others-archive-decided-inviting-to-private-papers-later)).
 
-Callers who may not use something get "does not exist" (404), so no paper or workspace leaks its existence. Only when one may read but not write (a read-only token) is it 403.
+Callers who may not use something get "does not exist" (404), so no paper or workspace leaks its existence. Only when one may read but not write (a read-only token, or a write the workspace forbids) is it 403.
+
+The sample papers (`firestore reset --demo`) are written by papers itself, not by a user, so no rule applies to them.
 
 ### API tokens and OAuth
 
@@ -1141,6 +1161,17 @@ D10 coloured parts of the text; people also wanted to colour a whole block and a
 - **A change of contents**: like a to-do's check, changing the background raises `Rev`, so a stale edit of the same block is a conflict as usual.
 - **Markdown**: has no way to say it, so export drops it and imports never set it. Agents read and write it in the blocks' props.
 
+### D28. A workspace may forbid kinds of write (decided 2026-12-06)
+
+A public demo wanted everyone to read and comment while only some write, and nobody to write HTML (it runs scripts). `allow` alone could only let someone in or keep them out.
+
+- **Shape**: `allow` stays as it is and keeps its meaning; three optional booleans under `deny.write` take writes away from those it lets in. A rule with `allow` only means what it meant before. Values such as `body = "rw"` were not chosen: they add combinations that mean nothing. `read` is not among them: who may read is `allow`, and "may write but not read" has no use here.
+- **Kinds**: the body, comments and HTML. Forbidding the body forbids HTML too (HTML is part of the body); comments are apart from the body, so a workspace can take comments only, or the body without comments.
+- **Mistakes are errors**: anything else under `deny`, or a value that is not a boolean, refuses the workspace to the user whose evaluation produced it, and the error is logged with the workspace and the value. It is not checked when loading, since the values depend on the input.
+- **What HTML is**: creating an HTML paper or an `html` or `svg` block, or changing such a block's type, document, attachment or connected databases. Changing only its fields, moving or deleting it, or turning it into another type is not.
+- **Moving across workspaces**: the target must allow HTML when the subtree holds any; an HTML paper is refused at the request, and HTML found while copying fails the job, which rolls back.
+- **Clients**: the listings carry `access.write`, so the UI shows a note on read-only and comment-only workspaces and hides what would be refused.
+
 ## What changes once decided
 
 | Decision                                      | Model                                                                                                                                         | Operations and API                                                                                                                                                                                                 | UI                                                                                 |
@@ -1179,3 +1210,4 @@ D10 coloured parts of the text; people also wanted to colour a whole block and a
 | D22 people as mentions (decided 2026-11-25)   | The `mention` markup node; the `person` property type and `PersonRef`                                                                          | `GET …/users` (by `q` or `ids`) and MCP `papers_find_users`; the papers list filtered by a user ID; the person filter `contains` with `users`                                                                       | "@name" with a card for mentions, person values and writers; `@` in the editor; choosing people |
 | D26 more property types (decided 2026-11-29) | `User.TimeZone`; number, boolean and relation values; the four automatic property types (no value documents) | `PUT /api/v1/me`; filters `equals`, `at_least`, `at_most`, `papers` and `tz`; `papers` in item reads; value writes touch the item record; relation targets checked, kept when the writer cannot see them, dropped on read and remapped on moves; created/updated sorts in both directions | Editors for the new types; two-tab add-property popover; Hide for automatic columns; the time zone in the settings |
 | D27 backgrounds (decided)                     | `props.background` on text blocks and table cells | Normalized per type and validated against the palette (400); MCP's guide explains it | Background in the block menu; cell, row and column backgrounds in the cell menu |
+| D28 kinds of write a workspace forbids (decided 2026-12-06) | `WorkspaceAccess` (read; write body, comment, HTML) from one evaluation of `allow` and `deny.write.*`; `Workspaces.Access` replaces `Allow` | 403 `permission_denied` for a forbidden write; `access.write` on REST and MCP workspaces; moves across workspaces check HTML (job fails and rolls back) | A note on read-only and comment-only workspaces; New, ＋, Save version and the paper's writes hidden; comment inputs follow `comment`; a toast when HTML is refused |

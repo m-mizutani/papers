@@ -240,7 +240,8 @@ type Workspaces interface {
 	// Groups returns the display groups in order. Workspaces without a
 	// group are not listed in any.
 	Groups() []model.WorkspaceGroup
-	// Allow reports whether the user may use the workspace. An error means
-	// the decision could not be made; callers deny.
-	Allow(ctx context.Context, user *model.User, ws model.WorkspaceID) (bool, error)
+	// Access reports what the user may do in the workspace: allow less the
+	// writes the rule's deny.write forbids. An error means the decision
+	// could not be made; callers deny.
+	Access(ctx context.Context, user *model.User, ws model.WorkspaceID) (model.WorkspaceAccess, error)
 }

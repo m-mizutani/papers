@@ -87,8 +87,15 @@ func newTestServerMode(t *testing.T, mode authMode, tune func(*usecase.Config)) 
 // server's own URL (http://127.0.0.1:port), such as the public URLs.
 func newTestServerOpts(t *testing.T, mode authMode, tune func(*usecase.Config), opts func(srvURL string) []httpctrl.Option) *testServer {
 	t.Helper()
-	repo := memory.New(memory.WithEventBuffer(64))
 	wss := workspace.Static(&model.Workspace{ID: "team", Name: "Team", Description: "Write runbooks as numbered lists.", Sandbox: model.Sandbox{ExternalResources: true}}, &model.Workspace{ID: "other", Name: "Other"})
+	return newTestServerWorkspaces(t, mode, tune, opts, wss)
+}
+
+// newTestServerWorkspaces serves the workspaces wss, such as ones loaded
+// with a policy.
+func newTestServerWorkspaces(t *testing.T, mode authMode, tune func(*usecase.Config), opts func(srvURL string) []httpctrl.Option, wss *workspace.Registry) *testServer {
+	t.Helper()
+	repo := memory.New(memory.WithEventBuffer(64))
 	cfg := usecase.Config{MaxOpsPerBatch: 300, PaperTouchInterval: time.Minute, TrashRetention: 30 * 24 * time.Hour, JobLease: time.Minute, JobStep: 200}
 	if tune != nil {
 		tune(&cfg)

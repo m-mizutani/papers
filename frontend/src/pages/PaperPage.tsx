@@ -49,6 +49,8 @@ import { NO_AUTOFILL } from '../utils/autofill'
 import { useAutoHeight } from '../utils/autoHeight'
 import { useDocumentTitle } from '../utils/documentTitle'
 import { isNarrow } from '../utils/layout'
+import { accessOf, paperAbilities, refusedHTML } from '../utils/access'
+import { AccessNote } from '../components/AccessNote'
 import { SelectionBar, type SelectionActions } from '../components/SelectionBar'
 
 const RECENT_MS = 1400
@@ -236,6 +238,8 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
   const { t } = useTranslation()
   const navigate = useNavigate()
   const toast = useToast()
+  // What the workspace lets the user write (its rule, narrowed by the token).
+  const access = accessOf(workspaces.find((w) => w.id === ws))
 
   const [view, setView] = useState<PaperView>()
   const [state, setState] = useState<PaperState>()
@@ -634,6 +638,9 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
         if (s) commit(applyBlocks(s, current, gone))
       } else if (e instanceof ApiError && e.code === 'busy') {
         toast(t('busy'))
+      } else if (refusedHTML(e, access)) {
+        // the body may be written here, so what was refused is HTML
+        toast(t('htmlDenied'))
       } else if (e instanceof ApiError && e.status < 500 && e.status !== 0) {
         toast(t('error', { message: e.message }))
       } else {
@@ -653,7 +660,7 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
         receive(late, [], undefined, false)
       }
     }
-  }, [ws, paperId, receive, commit, onChanged, refreshStatus, t, toast, openConflict, takeComments])
+  }, [ws, paperId, receive, commit, onChanged, refreshStatus, t, toast, openConflict, takeComments, access])
 
   const runOk = useCallback(async (ops: Op[]) => (await run(ops)) !== null, [run])
 
@@ -1472,7 +1479,8 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
   }, [readOnlyVersion, shown, diffMode, ws, paperId])
 
   const saveVersion = useCallback(async () => {
-    if (readOnlyVersion || !stateRef.current) return
+    // nothing to save where the body may not be written (Mod+S included)
+    if (readOnlyVersion || !access.write.body || !stateRef.current) return
     if (editingRef.current) {
       await flushEdit()
       if (conflictRef.current) return
@@ -1498,7 +1506,7 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
     } catch (e) {
       toast(t('error', { message: e instanceof Error ? e.message : String(e) }))
     }
-  }, [readOnlyVersion, flushEdit, ws, paperId, toast, t, refreshStatus, load, onChanged])
+  }, [readOnlyVersion, access, flushEdit, ws, paperId, toast, t, refreshStatus, load, onChanged])
 
   const restore = useCallback(async (n: number, saveFirst: boolean) => {
     try {
@@ -1609,7 +1617,10 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
 
   // ---- render ----
   const paper = state?.paper
-  const canEdit = !readOnlyVersion && !!paper && !paper.deleted_at && !paper.job_id
+  // The paper can take writes now (the current state, not in the trash or
+  // moving); what the user may write is narrowed by the workspace's access.
+  const writable = !readOnlyVersion && !!paper && !paper.deleted_at && !paper.job_id
+  const { canEdit, canComment } = paperAbilities(access, writable, isDemo)
 
   // ---- copy, cut and paste of selected blocks (spec: block clipboard) ----
   // The clipboard gets the Markdown of the selected blocks; the blocks are
@@ -1775,8 +1786,6 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
   const external = workspace?.sandbox?.external_resources ?? false
 
   // ---- comments ----
-  // The in-browser demo has no comments to write.
-  const canComment = canEdit && !isDemo
   const setWriting = useCallback((w: Writing | null) => {
     setWritingState(w)
     if (w) {
@@ -2085,7 +2094,7 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
       { label: t('latestVersion'), icon: 'v', disabled: !paper.version_number, onSelect: () => navigate(`${base}/latest`) },
       '-',
     ]
-    if (!isHome) {
+    if (!isHome && access.write.body) {
       if (filed && !item) {
         items.push({ label: t('moveEllipsis'), icon: '↗', disabled: !!paper.job_id, onSelect: () => setDialog({ kind: 'move' }) })
         items.push({ label: t('unfile'), icon: '⇱', disabled: hasChildren || !!paper.job_id, desc: hasChildren ? t('unfileNo') : undefined, onSelect: () => void doPaper(() => api.unfile(ws, paperId), t('unfiledDone')) })
@@ -2206,7 +2215,7 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
   const historyShown = layout.drawer && !commentsShown
 
   const ctx: BlockContext | null = state ? {
-    ws, state, canEdit, editing, conflict, recent, numbers, selected: selSet, menuFor: blockMenu?.block.id ?? null, marks, slashOpen: !!slash && slash.mode === 'type', external, version: readOnlyVersion,
+    ws, state, canEdit, connected: writable, editing, conflict, recent, numbers, selected: selSet, menuFor: blockMenu?.block.id ?? null, marks, slashOpen: !!slash && slash.mode === 'type', external, version: readOnlyVersion,
     comments: blockComments,
     actions: {
       startEdit, setDraft, setDraftProps, finishEdit, split, join, arrowOut, indent, pasteLines, pasteBlocks, pasteImage, pickImage, run: runOk,
@@ -2328,8 +2337,8 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
                       ? <Link className="vmark" to={`${base}/latest`} title={t('latestVersion')}><span className="vdot" /><span className="vnum">v{paper.version_number}</span></Link>
                       : <span className="vmark"><span className="vdot open" /><span>{t('draft')}</span></span>}
                     {isHTML && <><span className="mdot" /><span className="kind-badge">{t('htmlBadge')}</span></>}
-                    {paper.visibility === 'private' && <><span className="mdot" /><span>🔒 {t('private')}</span><button type="button" className="linkbtn" onClick={() => void doPaper(() => api.setVisibility(ws, paperId, 'public'), t('publishedUnfiled'))}>{t('makePublic')}</button></>}
-                    {unfiled && <><span className="mdot" /><span>{t('unfiled')}</span><button type="button" className="linkbtn" onClick={() => setDialog({ kind: 'move' })}>{t('moveEllipsis')}</button></>}
+                    {paper.visibility === 'private' && <><span className="mdot" /><span>🔒 {t('private')}</span>{access.write.body && <button type="button" className="linkbtn" onClick={() => void doPaper(() => api.setVisibility(ws, paperId, 'public'), t('publishedUnfiled'))}>{t('makePublic')}</button>}</>}
+                    {unfiled && <><span className="mdot" /><span>{t('unfiled')}</span>{access.write.body && <button type="button" className="linkbtn" onClick={() => setDialog({ kind: 'move' })}>{t('moveEllipsis')}</button>}</>}
                     {paper.archived_at && <><span className="mdot" /><span>{t('archived')}</span></>}
                     <span className="mdot" /><span>{tParts('editedBy', { name: <ActorMention actor={paper.updated_by} />, when: ago(paper.updated_at) })}</span>
                   </div>
@@ -2350,15 +2359,15 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
                       <button type="button" className={diffMode === 'now' ? 'on' : ''} aria-pressed={diffMode === 'now'} onClick={() => setDiffMode('now')}>{t('comparedToNow')}</button>
                     </span>
                     <Link className="btn sm" to={base}>{t('backToCurrent')}</Link>
-                    <button type="button" className="btn sm primary" onClick={() => setDialog({ kind: 'restore', n: shown.number })}>{t('restoreThis')}</button>
+                    {access.write.body && <button type="button" className="btn sm primary" onClick={() => setDialog({ kind: 'restore', n: shown.number })}>{t('restoreThis')}</button>}
                   </div>
                 )}
                 {paper.job_id && <div className="banner warn">⏳ {t('movingBanner')}</div>}
                 {paper.archived_at && !readOnlyVersion && (
-                  <div className="banner info"><span className="sp">{t('archivedBanner')}</span><button type="button" className="btn sm" onClick={() => void doPaper(() => api.archive(ws, paperId, false, true), t('unarchivedDone'))}>{t('unarchive')}</button></div>
+                  <div className="banner info"><span className="sp">{t('archivedBanner')}</span>{access.write.body && <button type="button" className="btn sm" onClick={() => void doPaper(() => api.archive(ws, paperId, false, true), t('unarchivedDone'))}>{t('unarchive')}</button>}</div>
                 )}
                 {paper.deleted_at && (
-                  <div className="banner info"><span className="sp">{t('inTrash')}</span>{owner && <button type="button" className="btn sm" onClick={() => void doPaper(() => api.restorePaper(ws, paperId), t('restoredDone'))}>{t('restoreFromTrash')}</button>}</div>
+                  <div className="banner info"><span className="sp">{t('inTrash')}</span>{owner && access.write.body && <button type="button" className="btn sm" onClick={() => void doPaper(() => api.restorePaper(ws, paperId), t('restoredDone'))}>{t('restoreFromTrash')}</button>}</div>
                 )}
                 {paper.icon
                   ? (canEdit
@@ -2382,6 +2391,7 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
                     if (first) flushSync(() => startEdit(first, 'start'))
                     else void insertShown({ op: 'insert', type: 'paragraph', content: '', after: '' })
                   }} />
+                {!readOnlyVersion && <AccessNote access={access} />}
                 {paper.database_id && view?.database && (
                   <PropertyPanel ws={ws} item={paperId} paper={paper} database={view.database.id} properties={itemProps} values={itemValues.values} papers={view.papers}
                     readOnly={readOnlyVersion || !canEdit || !!paper.archived_at}
@@ -2394,7 +2404,7 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
                     })} />
                 )}
                 {isHTML && !!htmlPage?.props.databases?.length && (
-                  <DatabaseLine ws={ws} links={htmlPage.props.databases} of="page" connected={canEdit} version={readOnlyVersion} />
+                  <DatabaseLine ws={ws} links={htmlPage.props.databases} of="page" connected={writable} version={readOnlyVersion} />
                 )}
                 {!isHTML && (
                   <div className="blocks">
@@ -2414,7 +2424,7 @@ export function PaperPage({ ws, paperId, version, me, workspaces, sidebar, onCha
           </div>
           {state && paper && isHTML && (
             <HtmlPage ws={ws} paperId={paperId} attachmentId={htmlPage?.props.attachment_id} title={paper.title || t('untitled')} external={external}
-              databases={htmlPage?.props.databases} connect={canEdit} comments={frameFor(htmlPage)} />
+              databases={htmlPage?.props.databases} connect={writable} comments={frameFor(htmlPage)} />
           )}
         </div>
       </section>

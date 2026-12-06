@@ -263,6 +263,9 @@ type applier struct {
 
 	// comments is what the batch read and wrote of the paper's comments.
 	comments *commentState
+	// denyHTML refuses every block written whose HTML is new or changed
+	// (model.WritesHTML): the workspace does not let the writer write HTML.
+	denyHTML bool
 }
 
 // stagedChild is an HTML paper an insert creates: its ID is issued and its
@@ -280,6 +283,9 @@ func (a *applier) touch(b *model.Block) {
 }
 
 func (a *applier) put(b *model.Block) error {
+	if a.denyHTML && model.WritesHTML(a.orig[b.ID], b) {
+		return htmlDenied(a.paper.WorkspaceID)
+	}
 	if a.unbounded {
 		if err := a.tx.PutBlock(b); err != nil {
 			return goerr.Wrap(err, "failed to put block", goerr.V("block_id", b.ID))
@@ -1318,11 +1324,63 @@ func (u *UseCases) Apply(ctx context.Context, p *model.Principal, wsID model.Wor
 			return u.applyPaperOp(ctx, p, wsID, paperID, op)
 		}
 	}
-	_, target, err := u.writablePaper(ctx, p, wsID, paperID)
+	// Comments need the permission to comment, everything else the
+	// permission to write the body; a batch with both needs both.
+	body, comment := false, false
+	for _, op := range in.Ops {
+		if op.Kind.commentOp() {
+			comment = true
+		} else {
+			body = true
+		}
+	}
+	kind := writeBody
+	if !body {
+		kind = writeComment
+	}
+	_, target, err := u.writablePaperFor(ctx, p, wsID, paperID, kind)
 	if err != nil {
 		return nil, err
 	}
+	if body && comment {
+		_, access, err := u.accessFor(ctx, p, wsID)
+		if err != nil {
+			return nil, err
+		}
+		if err := requireWrite(p, wsID, access, writeComment); err != nil {
+			return nil, err
+		}
+	}
 	return u.applyBatch(ctx, p, p.Actor(), target, in, nil)
+}
+
+// htmlAllowed reports whether the principal may write HTML in the
+// workspace; papers itself (nil, the demo samples) always may.
+func (u *UseCases) htmlAllowed(ctx context.Context, p *model.Principal, ws model.WorkspaceID) (bool, error) {
+	if p == nil {
+		return true, nil
+	}
+	_, access, err := u.accessFor(ctx, p, ws)
+	if err != nil {
+		return false, err
+	}
+	return access.WriteHTML, nil
+}
+
+// writesHTMLUpfront reports whether an op writes HTML whatever the paper
+// holds: set_html, an HTML paper created by an insert, and an inserted
+// html or svg block. Updates and Markdown are judged on their results.
+func writesHTMLUpfront(op Op) bool {
+	switch op.Kind {
+	case OpSetHTML:
+		return true
+	case OpInsert:
+		if op.PaperKind != nil && *op.PaperKind == model.PaperKindHTML {
+			return true
+		}
+		return op.Type != nil && op.Type.RunsScripts()
+	}
+	return false
 }
 
 // applyBatch runs the ops of a batch on target, a paper the caller may
@@ -1332,6 +1390,18 @@ func (u *UseCases) Apply(ctx context.Context, p *model.Principal, wsID model.Wor
 // it before anything is written.
 func (u *UseCases) applyBatch(ctx context.Context, p *model.Principal, actor model.Actor, target *model.Paper, in BatchInput, check func(a *applier) error) (*BatchResult, error) {
 	wsID, paperID := target.WorkspaceID, target.ID
+	allowHTML, err := u.htmlAllowed(ctx, p, wsID)
+	if err != nil {
+		return nil, err
+	}
+	if !allowHTML {
+		// Refused before any document is stored.
+		for _, op := range in.Ops {
+			if writesHTMLUpfront(op) {
+				return nil, htmlDenied(wsID)
+			}
+		}
+	}
 	html, children, err := u.stageBatchHTML(ctx, actor, target, in.Ops)
 	if err != nil {
 		return nil, err
@@ -1367,7 +1437,7 @@ func (u *UseCases) applyBatch(ctx context.Context, p *model.Principal, actor mod
 			touched: map[model.BlockID]*model.Block{}, refs: map[string]string{},
 			others: map[model.PaperID]*model.Paper{}, bytes: map[model.BlockID]int{},
 			result: &BatchResult{}, html: html, children: children,
-			comments: newCommentState(),
+			comments: newCommentState(), denyHTML: !allowHTML,
 		}
 		if check != nil {
 			if err := check(a); err != nil {

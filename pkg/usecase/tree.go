@@ -604,8 +604,12 @@ func (u *UseCases) RestoreFromTrash(ctx context.Context, p *model.Principal, ws 
 	if err != nil {
 		return nil, err
 	}
-	if !p.CanWrite() {
-		return nil, readOnly()
+	_, access, err := u.accessFor(ctx, p, ws)
+	if err != nil {
+		return nil, err
+	}
+	if err := requireWrite(p, ws, access, writeBody); err != nil {
+		return nil, err
 	}
 	if !paper.IsTrashed() || !p.Owns(paper) {
 		return nil, goerr.Wrap(model.ErrInvalidArgument, "the paper is not in your trash")

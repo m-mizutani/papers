@@ -220,10 +220,10 @@ test('T56 / opens the last workspace, or the chooser; "Continue" opens the last 
   const ctx = await browser.newContext({ locale: 'en-US' })
   const page = await ctx.newPage()
 
-  // nothing opened in this browser and two workspaces: the chooser
+  // nothing opened in this browser and several workspaces: the chooser
   await page.goto('/')
   await expect(page).toHaveURL(/\/workspaces$/)
-  await expect(page.locator('.wcard')).toHaveCount(2)
+  await expect(page.locator('.wcard')).toHaveCount(3)
 
   await page.locator('.wcard').filter({ hasText: 'Product Notes' }).locator('.wmain').click()
   await expect(page).toHaveURL(new RegExp(`/ws/${WS}$`))

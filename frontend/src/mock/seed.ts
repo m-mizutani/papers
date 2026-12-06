@@ -1,5 +1,6 @@
 import type { Actor, Block, BlockProps, BlockType, Paper, TableLine, User, Workspace } from '../api/types'
 import { keyBetween } from '../utils/order'
+import { FULL_ACCESS } from '../utils/access'
 
 // Sample content for the in-browser demo. Everything here is made up.
 
@@ -61,8 +62,8 @@ export function seed() {
   const system: Actor = { kind: 'system', user_id: '', name: 'papers' }
 
   const workspaces: Workspace[] = [
-    { id: 'security', name: 'Security Team', emoji: '🛡', description: 'Runbooks and incident notes. Write steps as numbered lists; commands go in code blocks.', group: 'Teams', home_paper_id: 'p-home-sec' },
-    { id: 'product', name: 'Product Notes', emoji: '📓', description: 'Ideas and decisions about the product.', home_paper_id: 'p-home-prod' },
+    { id: 'security', name: 'Security Team', emoji: '🛡', description: 'Runbooks and incident notes. Write steps as numbered lists; commands go in code blocks.', group: 'Teams', home_paper_id: 'p-home-sec', access: FULL_ACCESS },
+    { id: 'product', name: 'Product Notes', emoji: '📓', description: 'Ideas and decisions about the product.', home_paper_id: 'p-home-prod', access: FULL_ACCESS },
   ]
 
   const paper = (ws: string, id: string, title: string, by: Actor, specs: Spec[], extra: Partial<Paper> = {}) => {

@@ -56,12 +56,12 @@ func (u *UseCases) FindUsers(ctx context.Context, p *model.Principal, ws model.W
 		if q != "" && !strings.Contains(strings.ToLower(x.Name), q) && !strings.Contains(strings.ToLower(x.Email), q) {
 			continue
 		}
-		allow, err := u.workspaces.Allow(ctx, x, ws)
+		access, err := u.workspaces.Access(ctx, x, ws)
 		if err != nil {
 			errutil.Handle(ctx, goerr.Wrap(err, "failed to evaluate workspace rule for a user", goerr.V("workspace_id", ws), goerr.V("user_id", x.ID)), "failed to evaluate workspace rule for a user")
 			continue
 		}
-		if allow {
+		if access.Read {
 			keep = append(keep, x)
 		}
 	}

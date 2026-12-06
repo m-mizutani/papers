@@ -73,22 +73,22 @@ workspaces = ["security"]
 	alice := &model.User{ID: model.NewUserID(), Email: "alice@example.com"}
 	guest := &model.User{ID: model.NewUserID(), Email: "Guest@other.com"}
 	mallory := &model.User{ID: model.NewUserID(), Email: "mallory@evil.com"}
-	gt.True(t, gt.R1(r.Allow(ctx, alice, "security")).NoError(t))
-	gt.True(t, gt.R1(r.Allow(ctx, guest, "security")).NoError(t))
-	gt.False(t, gt.R1(r.Allow(ctx, mallory, "security")).NoError(t))
+	gt.True(t, gt.R1(readable(r, ctx, alice, "security")).NoError(t))
+	gt.True(t, gt.R1(readable(r, ctx, guest, "security")).NoError(t))
+	gt.False(t, gt.R1(readable(r, ctx, mallory, "security")).NoError(t))
 	// no rule: every signed-in user
-	gt.True(t, gt.R1(r.Allow(ctx, mallory, "open")).NoError(t))
+	gt.True(t, gt.R1(readable(r, ctx, mallory, "open")).NoError(t))
 	// unknown workspace
-	gt.False(t, gt.R1(r.Allow(ctx, alice, "nothing")).NoError(t))
+	gt.False(t, gt.R1(readable(r, ctx, alice, "nothing")).NoError(t))
 
 	// decisions are cached for a minute: a changed email does not matter yet
 	alice.Email = "alice@evil.com"
-	gt.True(t, gt.R1(r.Allow(ctx, alice, "security")).NoError(t))
+	gt.True(t, gt.R1(readable(r, ctx, alice, "security")).NoError(t))
 	now = now.Add(workspace.CacheTTL)
-	gt.False(t, gt.R1(r.Allow(ctx, alice, "security")).NoError(t))
+	gt.False(t, gt.R1(readable(r, ctx, alice, "security")).NoError(t))
 }
 
-func TestAllowAnonymous(t *testing.T) {
+func TestAccessAnonymous(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	write(t, dir, "guests.toml", "[workspace]\nid = \"guests\"\n[authz]\npolicy = [\"g.rego\"]\n")
@@ -100,11 +100,11 @@ func TestAllowAnonymous(t *testing.T) {
 	anon := model.NewAnonymousUser(time.Now())
 	alice := &model.User{ID: model.NewUserID(), Email: "alice@example.com"}
 	// a rule on the anonymous flag admits anonymous users only
-	gt.True(t, gt.R1(r.Allow(ctx, anon, "guests")).NoError(t))
-	gt.False(t, gt.R1(r.Allow(ctx, alice, "guests")).NoError(t))
+	gt.True(t, gt.R1(readable(r, ctx, anon, "guests")).NoError(t))
+	gt.False(t, gt.R1(readable(r, ctx, alice, "guests")).NoError(t))
 	// rules written with real domains keep anonymous users out
-	gt.False(t, gt.R1(r.Allow(ctx, anon, "team")).NoError(t))
-	gt.True(t, gt.R1(r.Allow(ctx, alice, "team")).NoError(t))
+	gt.False(t, gt.R1(readable(r, ctx, anon, "team")).NoError(t))
+	gt.True(t, gt.R1(readable(r, ctx, alice, "team")).NoError(t))
 }
 
 func TestLoadRejectsBadConfiguration(t *testing.T) {
@@ -148,7 +148,7 @@ func TestNonBooleanAllowIsAnError(t *testing.T) {
 	write(t, dir, "a.toml", "[workspace]\nid = \"x\"\n[authz]\npolicy = [\"p.rego\"]\n")
 	write(t, dir, "p.rego", "package papers.authz\nallow := \"yes\"\n")
 	r := gt.R1(workspace.Load(ctx, dir, "")).NoError(t)
-	_, err := r.Allow(ctx, &model.User{ID: model.NewUserID(), Email: "a@b.c"}, "x")
+	_, err := readable(r, ctx, &model.User{ID: model.NewUserID(), Email: "a@b.c"}, "x")
 	gt.Error(t, err)
 }
 
@@ -216,8 +216,8 @@ func TestLoadReadsSubdirectories(t *testing.T) {
 		r := gt.R1(workspace.Load(ctx, dir, "")).NoError(t)
 		in := &model.User{ID: model.NewUserID(), Email: "alice@example.com"}
 		out := &model.User{ID: model.NewUserID(), Email: "bob@other.com"}
-		gt.True(t, gt.R1(r.Allow(ctx, in, "sec")).NoError(t))
-		gt.False(t, gt.R1(r.Allow(ctx, out, "sec")).NoError(t))
+		gt.True(t, gt.R1(readable(r, ctx, in, "sec")).NoError(t))
+		gt.False(t, gt.R1(readable(r, ctx, out, "sec")).NoError(t))
 	})
 
 	t.Run("names starting with a dot are skipped", func(t *testing.T) {
@@ -255,4 +255,113 @@ func TestLoadReadsSubdirectories(t *testing.T) {
 		r := gt.R1(workspace.Load(ctx, link, "")).NoError(t)
 		gt.Equal(t, ids(r), []model.WorkspaceID{"a"})
 	})
+}
+
+func readable(r *workspace.Registry, ctx context.Context, u *model.User, ws model.WorkspaceID) (bool, error) {
+	a, err := r.Access(ctx, u, ws)
+	return a.Read, err
+}
+
+// loadPolicy loads one workspace "x" whose rule is the given Rego body.
+func loadPolicy(t *testing.T, body string, opts ...workspace.Option) *workspace.Registry {
+	t.Helper()
+	dir := t.TempDir()
+	write(t, dir, "a.toml", "[workspace]\nid = \"x\"\n[authz]\npolicy = [\"p.rego\"]\n")
+	write(t, dir, "p.rego", "package papers.authz\n\n"+body)
+	return gt.R1(workspace.Load(context.Background(), dir, "", opts...)).NoError(t)
+}
+
+func TestAccessDenyWrite(t *testing.T) {
+	ctx := context.Background()
+	r := loadPolicy(t, `allow if input.user.domain != "evil.com"
+deny.write.body if input.user.email == "reader@example.com"
+deny.write.comment if input.user.email == "quiet@example.com"
+deny.write.html if input.user.anonymous
+`)
+	full := &model.User{ID: model.NewUserID(), Email: "alice@example.com"}
+	reader := &model.User{ID: model.NewUserID(), Email: "reader@example.com"}
+	quiet := &model.User{ID: model.NewUserID(), Email: "quiet@example.com"}
+	anon := model.NewAnonymousUser(time.Now())
+	out := &model.User{ID: model.NewUserID(), Email: "mallory@evil.com"}
+
+	// T1: each user gets the permissions the rules give
+	gt.Equal(t, gt.R1(r.Access(ctx, full, "x")).NoError(t), model.FullAccess())
+	// T4: a forbidden body forbids HTML too; comments stay
+	gt.Equal(t, gt.R1(r.Access(ctx, reader, "x")).NoError(t), model.WorkspaceAccess{Read: true, WriteComment: true})
+	gt.Equal(t, gt.R1(r.Access(ctx, quiet, "x")).NoError(t), model.WorkspaceAccess{Read: true, WriteBody: true, WriteHTML: true})
+	gt.Equal(t, gt.R1(r.Access(ctx, anon, "x")).NoError(t), model.WorkspaceAccess{Read: true, WriteBody: true, WriteComment: true})
+	// T5: not allowed is nothing, whatever deny says
+	gt.Equal(t, gt.R1(r.Access(ctx, out, "x")).NoError(t), model.WorkspaceAccess{})
+}
+
+func TestAccessWithoutDeny(t *testing.T) {
+	ctx := context.Background()
+	// T2 / T25: a policy with allow only gives everything to whom it allows
+	r := loadPolicy(t, policy[len("package papers.authz\n\n"):])
+	in := &model.User{ID: model.NewUserID(), Email: "alice@example.com"}
+	out := &model.User{ID: model.NewUserID(), Email: "bob@other.com"}
+	gt.Equal(t, gt.R1(r.Access(ctx, in, "x")).NoError(t), model.FullAccess())
+	gt.Equal(t, gt.R1(r.Access(ctx, out, "x")).NoError(t), model.WorkspaceAccess{})
+
+	// T26: no [authz] is everything for everyone, anonymous users included
+	dir := t.TempDir()
+	write(t, dir, "open.toml", "[workspace]\nid = \"open\"\n")
+	open := gt.R1(workspace.Load(ctx, dir, "")).NoError(t)
+	gt.Equal(t, gt.R1(open.Access(ctx, model.NewAnonymousUser(time.Now()), "open")).NoError(t), model.FullAccess())
+}
+
+func TestAccessRejectsBadDeny(t *testing.T) {
+	ctx := context.Background()
+	u := &model.User{ID: model.NewUserID(), Email: "alice@example.com"}
+	cases := map[string]string{
+		// T3
+		"not a boolean": "allow := true\ndeny.write.html := \"yes\"\n",
+		// T28
+		"misspelt":        "allow := true\ndeny.write.htm := true\n",
+		"not under write": "allow := true\ndeny.read := true\n",
+		// T29
+		"write is a boolean": "allow := true\ndeny.write := true\n",
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			// loading succeeds: the values depend on the input
+			r := loadPolicy(t, body)
+			a, err := r.Access(ctx, u, "x")
+			gt.Error(t, err)
+			gt.Equal(t, a, model.WorkspaceAccess{})
+		})
+	}
+
+	t.Run("a misspelt rule that is undefined for this user is not an error", func(t *testing.T) {
+		r := loadPolicy(t, "allow := true\ndeny.write.htm if input.user.anonymous\n")
+		gt.Equal(t, gt.R1(r.Access(ctx, u, "x")).NoError(t), model.FullAccess())
+	})
+}
+
+func TestAccessIsCachedWhole(t *testing.T) {
+	// T27: one evaluation answers all four permissions for a minute
+	ctx := context.Background()
+	now := time.Now()
+	r := loadPolicy(t, "allow := true\ndeny.write.html if input.user.domain != \"example.com\"\n", workspace.WithClock(func() time.Time { return now }))
+	u := &model.User{ID: model.NewUserID(), Email: "alice@example.com"}
+	gt.Equal(t, gt.R1(r.Access(ctx, u, "x")).NoError(t), model.FullAccess())
+	u.Email = "alice@other.com"
+	gt.Equal(t, gt.R1(r.Access(ctx, u, "x")).NoError(t), model.FullAccess())
+	now = now.Add(workspace.CacheTTL)
+	gt.Equal(t, gt.R1(r.Access(ctx, u, "x")).NoError(t), model.WorkspaceAccess{Read: true, WriteBody: true, WriteComment: true})
+}
+
+func TestExampleConfig(t *testing.T) {
+	// T25 with the example's own policy, and the handbook the e2e tests use
+	ctx := context.Background()
+	r := gt.R1(workspace.Load(ctx, "../../../examples/config", "../../../examples/global.toml")).NoError(t)
+	member := &model.User{ID: model.NewUserID(), Email: "alice@example.com"}
+	dev := &model.User{ID: model.NewUserID(), Email: "dev@localhost"}
+	anon := model.NewAnonymousUser(time.Now())
+	gt.Equal(t, gt.R1(r.Access(ctx, member, "security")).NoError(t), model.FullAccess())
+	gt.Equal(t, gt.R1(r.Access(ctx, anon, "security")).NoError(t), model.WorkspaceAccess{})
+
+	gt.Equal(t, gt.R1(r.Access(ctx, anon, "handbook")).NoError(t), model.WorkspaceAccess{Read: true, WriteComment: true})
+	gt.Equal(t, gt.R1(r.Access(ctx, member, "handbook")).NoError(t), model.WorkspaceAccess{Read: true, WriteComment: true})
+	gt.Equal(t, gt.R1(r.Access(ctx, dev, "handbook")).NoError(t), model.WorkspaceAccess{Read: true, WriteBody: true, WriteComment: true})
 }

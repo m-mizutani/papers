@@ -22,8 +22,11 @@
 // Policy paths are relative to the TOML file. A policy is Rego in package
 // papers.authz and defines the boolean allow from input.workspace.id,
 // input.user.id, input.user.email, input.user.domain and
-// input.user.anonymous. A workspace without [authz] is open to every
-// signed-in user, anonymous users included.
+// input.user.anonymous. It may also define the booleans deny.write.body,
+// deny.write.comment and deny.write.html, which forbid those writes to
+// users it allows (deny.write.body forbids HTML too). Any other value under
+// deny is an evaluation error, which denies. A workspace without [authz] is
+// open to every signed-in user, anonymous users included.
 //
 // The optional global configuration file groups workspaces for display:
 //
@@ -53,8 +56,9 @@ import (
 	"github.com/m-mizutani/papers/pkg/domain/model"
 )
 
-// Query is the Rego rule a policy must define.
-const Query = "data.papers.authz.allow"
+// Query is the Rego package a policy defines; its allow and deny rules are
+// read from one evaluation.
+const Query = "data.papers.authz"
 
 // CacheTTL is how long one decision is reused.
 const CacheTTL = 60 * time.Second
@@ -90,8 +94,8 @@ type entry struct {
 }
 
 type decision struct {
-	allow bool
-	at    time.Time
+	access model.WorkspaceAccess
+	at     time.Time
 }
 
 type cacheKey struct {
@@ -321,20 +325,20 @@ func (r *Registry) Groups() []model.WorkspaceGroup {
 	return out
 }
 
-func (r *Registry) Allow(ctx context.Context, user *model.User, ws model.WorkspaceID) (bool, error) {
+func (r *Registry) Access(ctx context.Context, user *model.User, ws model.WorkspaceID) (model.WorkspaceAccess, error) {
 	e, ok := r.entries[ws]
 	if !ok || user == nil {
-		return false, nil
+		return model.WorkspaceAccess{}, nil
 	}
 	if e.policy == nil {
-		return true, nil
+		return model.FullAccess(), nil
 	}
 	key := cacheKey{user.ID, ws}
 	now := r.now()
 	r.mu.Lock()
 	if d, ok := r.cache[key]; ok && now.Sub(d.at) < CacheTTL {
 		r.mu.Unlock()
-		return d.allow, nil
+		return d.access, nil
 	}
 	r.mu.Unlock()
 
@@ -344,24 +348,87 @@ func (r *Registry) Allow(ctx context.Context, user *model.User, ws model.Workspa
 	}
 	rs, err := e.policy.Eval(ctx, rego.EvalInput(input))
 	if err != nil {
-		return false, goerr.Wrap(err, "failed to evaluate workspace policy", goerr.V("workspace", ws))
+		return model.WorkspaceAccess{}, goerr.Wrap(err, "failed to evaluate workspace policy", goerr.V("workspace", ws))
 	}
-	allow := false
+	var doc map[string]any
 	if len(rs) == 1 && len(rs[0].Expressions) == 1 {
-		b, isBool := rs[0].Expressions[0].Value.(bool)
-		if !isBool {
-			return false, goerr.New("workspace policy allow is not a boolean", goerr.V("workspace", ws))
+		m, isObj := rs[0].Expressions[0].Value.(map[string]any)
+		if !isObj {
+			return model.WorkspaceAccess{}, goerr.New("workspace policy is not a package", goerr.V("workspace", ws))
 		}
-		allow = b
+		doc = m
+	}
+	access, err := decide(doc)
+	if err != nil {
+		return model.WorkspaceAccess{}, goerr.Wrap(err, "invalid workspace policy result", goerr.V("workspace", ws))
 	}
 	r.mu.Lock()
-	r.cache[key] = decision{allow: allow, at: now}
+	r.cache[key] = decision{access: access, at: now}
 	if len(r.cache) > 100_000 {
 		// A crude bound: drop everything rather than track ages.
-		r.cache = map[cacheKey]decision{key: {allow: allow, at: now}}
+		r.cache = map[cacheKey]decision{key: {access: access, at: now}}
 	}
 	r.mu.Unlock()
-	return allow, nil
+	return access, nil
+}
+
+// deniable are the writes deny.write may forbid.
+var deniable = []string{"body", "comment", "html"}
+
+// decide reads allow and deny.write from the evaluated package. An absent
+// rule is false; anything else that is not a boolean, and any value under
+// deny other than deny.write.body, deny.write.comment and deny.write.html,
+// is an error.
+func decide(doc map[string]any) (model.WorkspaceAccess, error) {
+	allow, err := boolOf(doc, "allow")
+	if err != nil {
+		return model.WorkspaceAccess{}, err
+	}
+	var deny model.AccessDenials
+	if raw, ok := doc["deny"]; ok {
+		d, isObj := raw.(map[string]any)
+		if !isObj {
+			return model.WorkspaceAccess{}, goerr.New("deny must hold deny.write.body, deny.write.comment and deny.write.html only")
+		}
+		for k := range d {
+			if k != "write" {
+				return model.WorkspaceAccess{}, goerr.New("unknown rule under deny; use deny.write.body, deny.write.comment or deny.write.html", goerr.V("rule", "deny."+k))
+			}
+		}
+		if raw, ok := d["write"]; ok {
+			w, isObj := raw.(map[string]any)
+			if !isObj {
+				return model.WorkspaceAccess{}, goerr.New("deny.write must hold deny.write.body, deny.write.comment and deny.write.html only", goerr.V("rule", "deny.write"))
+			}
+			for k := range w {
+				if !slices.Contains(deniable, k) {
+					return model.WorkspaceAccess{}, goerr.New("unknown rule under deny.write; use deny.write.body, deny.write.comment or deny.write.html", goerr.V("rule", "deny.write."+k))
+				}
+			}
+			if deny.Body, err = boolOf(w, "body"); err != nil {
+				return model.WorkspaceAccess{}, err
+			}
+			if deny.Comment, err = boolOf(w, "comment"); err != nil {
+				return model.WorkspaceAccess{}, err
+			}
+			if deny.HTML, err = boolOf(w, "html"); err != nil {
+				return model.WorkspaceAccess{}, err
+			}
+		}
+	}
+	return model.NewWorkspaceAccess(allow, deny), nil
+}
+
+func boolOf(m map[string]any, key string) (bool, error) {
+	raw, ok := m[key]
+	if !ok {
+		return false, nil
+	}
+	b, isBool := raw.(bool)
+	if !isBool {
+		return false, goerr.New("workspace policy rule is not a boolean", goerr.V("rule", key))
+	}
+	return b, nil
 }
 
 // Static builds a registry from definitions without policies (tests and the

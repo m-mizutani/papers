@@ -59,4 +59,12 @@ describe('PapersPage', () => {
     expect(rows[1]?.querySelector('.ptt .pic')?.textContent).toBe('📄')
     expect(rows[2]?.querySelector('.pwide .ploc .pic')?.textContent).toBe('🗃️')
   })
+
+  it('T20 has no New buttons where the body may not be written', async () => {
+    vi.spyOn(api, 'listPapers').mockResolvedValue({ papers: [], next_cursor: '' })
+    render(<MemoryRouter initialEntries={['/ws/w/papers']}><PapersPage ws="w" me={ME} layoutTop={null} /></MemoryRouter>)
+    await act(async () => { await Promise.resolve() })
+    expect(screen.queryByRole('button', { name: new RegExp(t('newPaper')) })).toBeNull()
+    expect(screen.queryByRole('button', { name: t('newPrivate') })).toBeNull()
+  })
 })

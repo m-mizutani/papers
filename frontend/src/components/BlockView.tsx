@@ -99,6 +99,12 @@ export interface BlockContext {
   ws: string
   state: PaperState
   canEdit: boolean
+  /**
+   * The paper takes writes now (the current state, not in the trash or
+   * moving), whatever the workspace lets the user write: connected HTML
+   * reads its databases then, and the server refuses writes not allowed.
+   */
+  connected: boolean
   editing: EditingState | null
   conflict: ConflictState | null
   recent: Set<string>
@@ -272,9 +278,9 @@ function Body({ block, ctx }: { block: Block; ctx: BlockContext }) {
           {title && <div className="bar">{title}</div>}
           <RichFrame kind={block.type} content={block.content} height={block.props.height} title={title ?? actorName(block.created_by)}
             fields={block.props.fields} onField={ctx.canEdit ? (name, value) => ctx.actions.setField(block, name, value) : undefined} external={ctx.external}
-            ws={ctx.ws} databases={block.type === 'html' ? block.props.databases : undefined} connect={ctx.canEdit} comments={ctx.comments?.frame(block)} />
+            ws={ctx.ws} databases={block.type === 'html' ? block.props.databases : undefined} connect={ctx.connected} comments={ctx.comments?.frame(block)} />
           {block.type === 'html' && !!block.props.databases?.length && (
-            <DatabaseLine ws={ctx.ws} links={block.props.databases} of="block" connected={ctx.canEdit} version={ctx.version} />
+            <DatabaseLine ws={ctx.ws} links={block.props.databases} of="block" connected={ctx.connected} version={ctx.version} />
           )}
         </div>
       )
